@@ -173,6 +173,23 @@ export function MediaPlayer({ src, fileName, fileSize, type = 'video', isLivePre
             <span>LIVE P2P STREAM PREVIEW</span>
           </div>
         )}
+
+        {/* Video Top Title & Size Overlay */}
+        {type === 'video' && (
+          <div
+            className={`absolute top-0 inset-x-0 bg-gradient-to-b from-black/80 via-black/40 to-transparent p-4 flex items-center justify-between text-xs font-mono text-white/90 z-20 transition-opacity duration-300 pointer-events-none ${
+              showControls || !isPlaying ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            <span className="font-bold truncate max-w-[70%]">{fileName}</span>
+            {fileSize && fileSize > 0 ? (
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-black/60 border border-white/20 text-[var(--accent)] font-semibold shrink-0">
+                {formatBytes(fileSize)}
+              </span>
+            ) : null}
+          </div>
+        )}
+
         {type === 'video' ? (
           <video
             // @ts-ignore
@@ -192,7 +209,7 @@ export function MediaPlayer({ src, fileName, fileSize, type = 'video', isLivePre
               src={src}
             />
             <p className="text-sm font-bold text-[var(--text-primary)]">
-              {fileName} {fileSize ? <span className="text-xs font-mono text-[var(--text-secondary)] font-normal">• {formatBytes(fileSize)}</span> : null}
+              {fileName} {fileSize && fileSize > 0 ? <span className="text-xs font-mono text-[var(--text-secondary)] font-normal">• {formatBytes(fileSize)}</span> : null}
             </p>
           </div>
         )}

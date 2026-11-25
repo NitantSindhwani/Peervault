@@ -212,7 +212,12 @@ export default function ReceivePage() {
     rawName = offerPayload.fileName;
   }
   const fileName = rawName;
-  const fileSizeFormatted = formatBytes(fileSizeBytes);
+  const isSizeKnown = fileSizeBytes > 0;
+  const fileSizeFormatted = isSizeKnown
+    ? formatBytes(fileSizeBytes)
+    : isLoadingOffer
+    ? 'Connecting...'
+    : 'Detecting Size...';
 
   const isVideo = /\.(mp4|webm|mov|mkv)$/i.test(fileName);
   const isAudio = /\.(mp3|wav|ogg|m4a|flac)$/i.test(fileName);
@@ -243,11 +248,15 @@ export default function ReceivePage() {
       {/* Responsive Header */}
       <div className="space-y-3">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs text-[var(--success)] font-bold">
-          <span className="w-2 h-2 rounded-full bg-[var(--success)] animate-pulse" />
+          <span className={`w-2 h-2 rounded-full ${isSizeKnown ? 'bg-[var(--success)] animate-pulse' : 'bg-amber-400 animate-ping'}`} />
           <span>Direct P2P Stream • {fileSizeFormatted}</span>
         </div>
         <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-[var(--text-primary)] font-display break-words">
-          {fileName}
+          {isLoadingOffer && fileName === 'Incoming Transfer File' ? (
+            <span className="text-[var(--text-secondary)] opacity-80">Connecting to Transfer Room...</span>
+          ) : (
+            fileName
+          )}
         </h1>
         <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
           Direct browser-to-browser stream with ordered chunk reconstruction and zero server storage.
@@ -334,7 +343,7 @@ export default function ReceivePage() {
                 {fileName}
               </h3>
               <p className="text-xs text-[var(--text-secondary)]">
-                Size: <strong className="text-[var(--text-primary)]">{fileSizeFormatted}</strong>
+                Size: <strong className="text-[var(--text-primary)]">{isSizeKnown ? fileSizeFormatted : 'Detecting Size...'}</strong>
               </p>
             </div>
           </div>
@@ -354,7 +363,7 @@ export default function ReceivePage() {
             className="w-full py-4 rounded-xl bg-[var(--accent)] text-[var(--bg-main)] font-mono text-sm font-bold hover:opacity-90 transition-all glow-amber flex items-center justify-center gap-2 cursor-pointer shadow-xl"
           >
             <DownloadSimple className="w-5 h-5" weight="bold" />
-            <span>Accept & Receive File ({fileSizeFormatted})</span>
+            <span>Accept & Receive File {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
           </button>
           {acceptError && (
             <p className="text-xs text-red-400 leading-relaxed">
@@ -436,7 +445,7 @@ export default function ReceivePage() {
             {receivedSavedToDisk && (
               <div className="w-full py-3.5 rounded-xl bg-[var(--success)]/10 text-[var(--success)] font-mono text-xs sm:text-sm font-bold border border-[var(--success)]/40 flex items-center justify-center gap-2 shadow-xl">
                 <CheckCircle className="w-5 h-5" weight="fill" />
-                <span>Saved Directly to Disk Path Selected ({fileSizeFormatted})</span>
+                <span>Saved Directly to Disk Path Selected {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
               </div>
             )}
             
@@ -447,7 +456,7 @@ export default function ReceivePage() {
                 className="w-full py-4 rounded-xl bg-[var(--accent)] text-[var(--bg-main)] font-mono text-sm font-bold hover:opacity-90 transition-all glow-amber flex items-center justify-center gap-2 cursor-pointer shadow-xl"
               >
                 <DownloadSimple className="w-5 h-5" weight="bold" />
-                <span>Save File to Device ({fileSizeFormatted})</span>
+                <span>Save File to Device {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
               </a>
             )}
 

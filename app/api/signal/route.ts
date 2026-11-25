@@ -44,7 +44,12 @@ function localSet(roomId: string, state: SignalState) {
 function getKV(): KVNamespace | null {
   try {
     const env = process.env as any;
-    return env?.SIGNAL_KV ?? null;
+    if (env?.SIGNAL_KV) return env.SIGNAL_KV;
+    const g = globalThis as any;
+    if (g?.SIGNAL_KV) return g.SIGNAL_KV;
+    if (g?.__env__?.SIGNAL_KV) return g.__env__.SIGNAL_KV;
+    if (g?.env?.SIGNAL_KV) return g.env.SIGNAL_KV;
+    return null;
   } catch {
     return null;
   }

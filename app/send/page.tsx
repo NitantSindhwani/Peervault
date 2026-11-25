@@ -308,7 +308,7 @@ export default function SendPage() {
                   </h3>
                   <p className="text-xs font-mono text-[var(--text-secondary)] mt-1">
                     {selectedFile
-                      ? `${formatBytes(selectedFile.size)} • Ready for Instant Direct P2P Stream`
+                      ? `${selectedFile.size > 0 ? formatBytes(selectedFile.size) : 'Calculating size...'} • Ready for Instant Direct P2P Stream`
                       : 'Drop single files, multiple loose files, or whole folders'}
                   </p>
                 </div>

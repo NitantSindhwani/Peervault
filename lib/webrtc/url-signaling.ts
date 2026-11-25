@@ -95,12 +95,8 @@ export async function parseInstantOfferHash(hashStr: string): Promise<InstantOff
 
     if (typeof DecompressionStream !== 'undefined') {
       try {
-        const stream = new DecompressionStream('gzip');
-        const writer = stream.writable.getWriter();
-        writer.write(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
-        writer.close();
-
-        const buffer = await new Response(stream.readable).arrayBuffer();
+        const decompressedStream = new Blob([bytes as any]).stream().pipeThrough(new DecompressionStream('gzip'));
+        const buffer = await new Response(decompressedStream).arrayBuffer();
         const jsonText = new TextDecoder().decode(buffer);
         return JSON.parse(jsonText) as InstantOfferPayload;
       } catch {

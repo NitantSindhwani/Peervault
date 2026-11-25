@@ -1531,7 +1531,7 @@ export function useTransfer({
       if (diskWriterRef.current) {
         setReceivedFileName(diskWriterRef.current.getFileName());
       }
-      if (result?.downloadUrl) {
+      if (result?.downloadUrl && (!result.blob || result.blob.size > 0)) {
         setReceivedBlobUrl(result.downloadUrl);
       }
       setReceivedSavedToDisk(result?.tier === 'direct_fs');

@@ -10,7 +10,7 @@
 export type DiskWriterTier = 'memory_blob' | 'indexeddb_paging' | 'direct_fs' | 'opfs';
 
 const DB_NAME = 'peervault_disk_writer_db';
-const DB_VERSION = 1;
+const DB_VERSION = 3;
 const STORE_NAME = 'chunks';
 
 function openDiskDB(): Promise<IDBDatabase> {
@@ -21,9 +21,16 @@ function openDiskDB(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = (e: any) => {
       const db = e.target.result;
+      let store: any;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
-        const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      } else {
+        store = e.target.transaction.objectStore(STORE_NAME);
+      }
+      if (!store.indexNames.contains('streamId')) {
         store.createIndex('streamId', 'streamId', { unique: false });
+      }
+      if (!store.indexNames.contains('chunkIndex')) {
         store.createIndex('chunkIndex', 'chunkIndex', { unique: false });
       }
     };
@@ -297,15 +304,21 @@ export class DiskWriter {
         let fileBlob: Blob = new Blob([], { type: this.mimeType });
         if (this.tier === 'opfs' && this.opfsFileHandle && typeof this.opfsFileHandle.getFile === 'function') {
           try {
+            await new Promise((r) => setTimeout(r, 60)); // Allow OPFS sync
             fileBlob = await this.opfsFileHandle.getFile();
-            downloadUrl = URL.createObjectURL(fileBlob);
+            if (fileBlob && fileBlob.size > 0) {
+              downloadUrl = URL.createObjectURL(fileBlob);
+            }
           } catch {}
           return { downloadUrl, blob: fileBlob, tier: 'opfs' };
         }
         if (this.fileHandle && typeof this.fileHandle.getFile === 'function') {
           try {
+            await new Promise((r) => setTimeout(r, 60)); // Allow OS NTFS lock release
             fileBlob = await this.fileHandle.getFile();
-            downloadUrl = URL.createObjectURL(fileBlob);
+            if (fileBlob && fileBlob.size > 0) {
+              downloadUrl = URL.createObjectURL(fileBlob);
+            }
           } catch {}
         }
         return { downloadUrl, blob: fileBlob, tier: 'direct_fs' };
@@ -324,13 +337,21 @@ export class DiskWriter {
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const store = tx.objectStore(STORE_NAME);
-          const index = store.index('streamId');
-          const request = index.openCursor(IDBKeyRange.only(this.streamId));
+          
+          let request: any;
+          if (store.indexNames.contains('streamId')) {
+            const index = store.index('streamId');
+            request = index.openCursor(IDBKeyRange.only(this.streamId));
+          } else {
+            request = store.openCursor();
+          }
           
           request.onsuccess = (e: any) => {
             const cursor = e.target.result;
             if (cursor) {
-              chunkMap.set(cursor.value.chunkIndex, cursor.value.data);
+              if (cursor.value.streamId === this.streamId) {
+                chunkMap.set(cursor.value.chunkIndex, cursor.value.data);
+              }
               cursor.continue();
             } else {
               resolve();
@@ -339,23 +360,25 @@ export class DiskWriter {
           request.onerror = () => reject(request.error);
         });
 
-        // Clean up temporary chunk entries from IndexedDB
-        try {
-          const cleanupTx = db.transaction(STORE_NAME, 'readwrite');
-          const cleanupStore = cleanupTx.objectStore(STORE_NAME);
-          for (const cIdx of Array.from(chunkMap.keys())) {
-            const paddedIndex = cIdx.toString().padStart(10, '0');
-            cleanupStore.delete(`${this.streamId}_${paddedIndex}`);
-          }
-        } catch {}
+        if (chunkMap.size > 0) {
+          // Clean up temporary chunk entries from IndexedDB
+          try {
+            const cleanupTx = db.transaction(STORE_NAME, 'readwrite');
+            const cleanupStore = cleanupTx.objectStore(STORE_NAME);
+            for (const cIdx of Array.from(chunkMap.keys())) {
+              const paddedIndex = cIdx.toString().padStart(10, '0');
+              cleanupStore.delete(`${this.streamId}_${paddedIndex}`);
+            }
+          } catch {}
 
-        // Sort by chunkIndex to guarantee 100% correct byte order
-        const sortedIndices = Array.from(chunkMap.keys()).sort((a, b) => a - b);
-        const assembledBuffers = sortedIndices.map((idx) => chunkMap.get(idx)!);
+          // Sort by chunkIndex to guarantee 100% correct byte order
+          const sortedIndices = Array.from(chunkMap.keys()).sort((a, b) => a - b);
+          const assembledBuffers = sortedIndices.map((idx) => chunkMap.get(idx)!);
 
-        const blob = new Blob(assembledBuffers, { type: this.mimeType });
-        const downloadUrl = URL.createObjectURL(blob);
-        return { downloadUrl, blob, tier: this.tier };
+          const blob = new Blob(assembledBuffers, { type: this.mimeType });
+          const downloadUrl = URL.createObjectURL(blob);
+          return { downloadUrl, blob, tier: this.tier };
+        }
       } catch (err) {
         console.warn('[DiskWriter] IndexedDB assembly fallback to memory chunks:', err);
       }
@@ -367,7 +390,7 @@ export class DiskWriter {
 
     const blob = new Blob(sortedChunks, { type: this.mimeType });
     this.memoryChunksMap.clear();
-    const downloadUrl = URL.createObjectURL(blob);
+    const downloadUrl = blob.size > 0 ? URL.createObjectURL(blob) : '';
     return { downloadUrl, blob, tier: this.tier };
   }
 

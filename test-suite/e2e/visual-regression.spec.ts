@@ -61,5 +61,21 @@ test.describe('Hardened PeerVault Visual Regression & UI Suite', () => {
       await expect(page.locator('h1')).toBeVisible();
       await page.screenshot({ path: `test-results/verify-page-${vp.width}x${vp.height}.png` });
     });
+
+    test(`Admin Telemetry Lock & Legal Pages Check - ${vp.name}`, async ({ page }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto(`${BASE_URL}/admin/telemetry`);
+      await page.waitForLoadState('networkidle');
+      await expect(page.locator('h1')).toBeVisible();
+      await expect(page.getByText('Admin Access Lock')).toBeVisible();
+      if (vp.width === 1920) {
+        await page.screenshot({ path: `test-results/telemetry-lock-${vp.width}x${vp.height}.png` });
+      }
+
+      await page.goto(`${BASE_URL}/privacy`);
+      await expect(page.locator('h1')).toBeVisible();
+      await page.goto(`${BASE_URL}/terms`);
+      await expect(page.locator('h1')).toBeVisible();
+    });
   }
 });

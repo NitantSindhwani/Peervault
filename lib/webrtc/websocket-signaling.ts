@@ -22,12 +22,12 @@ const NOSTR_RELAYS = [
   'wss://nos.lol',
   'wss://nostr.mom',
   'wss://relay.primal.net',
-  'wss://eden.nostr.land',
-  'wss://relay.damus.io',
+  'wss://relay.snort.social',
 ];
 
 const ACTIONS = [
   'submit_offer',
+  'peer_joined',
   'submit_answer',
   'submit_sender_candidate',
   'submit_receiver_candidate',
@@ -52,8 +52,9 @@ export class WebSocketSignaler {
   private storageHandler: ((e: StorageEvent) => void) | null = null;
   private relayAttempts = new Map<string, number>();
 
-  // Queue of outbound frames to dispatch as soon as any socket opens
-  private pendingOutboundFrames: string[] = [];
+  // Replaceable state frames (offer / answer / peer_joined) kept separately so ICE bursts never evict them
+  private latestReplaceableFrames = new Map<string, string>();
+  private pendingCandidateFrames: string[] = [];
 
   // Ephemeral Schnorr keypair — generated fresh each session
   private privKey: Uint8Array;
@@ -130,22 +131,32 @@ export class WebSocketSignaler {
 
         try {
           const subId = `pv_${this.roomId.substring(0, 10)}`;
-          // Listen for both kind 30078 (stored offer/answer) and kind 20000 (ephemeral candidates)
+          // Subscribe via both #d (stored 30078 offer/answer) and #t (live 20000 ICE candidates)
           ws.send(
             JSON.stringify([
               'REQ',
               subId,
               {
-                kinds: [20000, 30078],
+                kinds: [30078],
                 '#d': dTags,
+                limit: 20,
+              },
+              {
+                kinds: [20000, 30078],
+                '#t': [this.roomTag],
                 limit: 50,
               },
             ])
           );
         } catch {}
 
-        // Flush any frames that were queued before this socket opened
-        for (const frame of this.pendingOutboundFrames) {
+        // Flush replaceable state first, then recent candidate frames
+        for (const frame of this.latestReplaceableFrames.values()) {
+          try {
+            ws.send(frame);
+          } catch {}
+        }
+        for (const frame of this.pendingCandidateFrames) {
           try {
             ws.send(frame);
           } catch {}
@@ -208,19 +219,18 @@ export class WebSocketSignaler {
       const actionTag = (payload.action || 'msg').substring(0, 32);
       const dTag = `${this.roomTag}_${actionTag}`;
 
-      // Tag with both specific action d-tag and general room tag
+      // Single valid NIP-33 'd' identifier + indexed 't' room tag for all relays
       const tags = [
         ['d', dTag],
-        ['d', this.roomTag],
         ['t', this.roomTag],
       ];
 
-      // Offer and answer: kind 30078 (stored by relays for late joiners)
-      // Candidates and other signals: kind 20000 (ephemeral, broadcast in real-time)
-      const kind =
-        actionTag === 'submit_offer' || actionTag === 'submit_answer'
-          ? 30078
-          : 20000;
+      // Offer, answer, and peer_joined use kind 30078 (stored by relays for late joiners)
+      const isReplaceable =
+        actionTag === 'submit_offer' ||
+        actionTag === 'submit_answer' ||
+        actionTag === 'peer_joined';
+      const kind = isReplaceable ? 30078 : 20000;
 
       const serialized = JSON.stringify([0, this.pubKeyHex, createdAt, kind, tags, content]);
       const idBytes = sha256(new TextEncoder().encode(serialized));
@@ -235,10 +245,13 @@ export class WebSocketSignaler {
       const event = { id, pubkey: this.pubKeyHex, created_at: createdAt, kind, tags, content, sig };
       const frame = JSON.stringify(['EVENT', event]);
 
-      // Cache frame so any sockets that open later receive it immediately
-      this.pendingOutboundFrames.push(frame);
-      if (this.pendingOutboundFrames.length > 20) {
-        this.pendingOutboundFrames.shift();
+      if (isReplaceable) {
+        this.latestReplaceableFrames.set(actionTag, frame);
+      } else {
+        this.pendingCandidateFrames.push(frame);
+        if (this.pendingCandidateFrames.length > 24) {
+          this.pendingCandidateFrames.shift();
+        }
       }
 
       for (const { ws } of this.sockets) {
@@ -255,7 +268,8 @@ export class WebSocketSignaler {
 
   public close(): void {
     this.isClosed = true;
-    this.pendingOutboundFrames = [];
+    this.latestReplaceableFrames.clear();
+    this.pendingCandidateFrames = [];
     if (this.bc) {
       try {
         this.bc.close();

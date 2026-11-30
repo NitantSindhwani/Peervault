@@ -25,13 +25,22 @@ import { MerkleTree } from '@/lib/crypto/merkle';
 import { DiskWriter } from '@/lib/disk/disk-writer';
 import { formatETA, sanitizeFilename } from '@/lib/utils/format';
 import { saveResumeSession, getResumeSession, removeResumeSession } from '@/lib/resume/ResumeStore';
-import { createInstantOfferHash, parseInstantOfferHash } from '@/lib/webrtc/url-signaling';
+import { createInstantOfferHash, parseInstantOfferHash, InstantOfferPayload } from '@/lib/webrtc/url-signaling';
 
 import { WebSocketSignaler } from '@/lib/webrtc/websocket-signaling';
 import { compressChunk, decompressChunk } from '@/lib/crypto/compression';
 import { dispatchTransferNotification } from '@/lib/notifications/webhook';
 import { saveFileReceipt } from '@/lib/notifications/receipts';
 import { soundEngine } from '@/lib/audio/sound-engine';
+import {
+  PeerChatMessage,
+  sanitizeChatText,
+  encryptPeerChatText,
+  decryptPeerChatText,
+  buildTransferDiagnosticsReport,
+} from '@/lib/webrtc/diagnostics';
+
+export type { PeerChatMessage };
 
 export type TransferRole = 'sender' | 'receiver';
 export type TransferState =
@@ -50,6 +59,7 @@ export type TransferState =
 export interface UseTransferOptions {
   role: TransferRole;
   roomId?: string;
+  roomToken?: string;
   file?: File | null;
   passphrase?: string;
   useOpaque?: boolean;
@@ -57,6 +67,14 @@ export interface UseTransferOptions {
   enableStaging?: boolean;
   ttlHours?: number;
   maxDownloads?: number;
+}
+
+export interface PeerPresenceState {
+  peerDetected: boolean;
+  via: 'signal_api' | 'nostr_ws' | 'broadcast' | 'datachannel' | null;
+  joinedAt: number | null;
+  answerReceived: boolean;
+  iceState: string;
 }
 
 export interface LiveTelemetryState {
@@ -75,8 +93,36 @@ export interface LiveTelemetryState {
 }
 
 const DATA_CHUNK_SIZE = 64 * 1024 - 128; // ~64KB safe chunk (65,408 bytes) — guarantees packets stay under 64KiB WebRTC MTU
-const DATA_CHANNEL_COUNT = 12;
+const DATA_CHANNEL_COUNT = 4;
 const TELEMETRY_SAMPLE_MS = 200;
+
+function inferTransferMime(fileName: string, providedType?: string): string {
+  if (providedType && providedType !== 'application/octet-stream' && providedType.trim() !== '') {
+    return providedType;
+  }
+  const ext = fileName.split('.').pop()?.toLowerCase();
+  switch (ext) {
+    case 'mp4': return 'video/mp4';
+    case 'webm': return 'video/webm';
+    case 'mov': return 'video/quicktime';
+    case 'mkv': return 'video/x-matroska';
+    case 'm4v': return 'video/x-m4v';
+    case 'avi': return 'video/x-msvideo';
+    case '3gp': return 'video/3gpp';
+    case 'ogv': return 'video/ogg';
+    case 'mp3': return 'audio/mpeg';
+    case 'wav': return 'audio/wav';
+    case 'ogg': return 'audio/ogg';
+    case 'm4a': return 'audio/x-m4a';
+    case 'jpg':
+    case 'jpeg': return 'image/jpeg';
+    case 'png': return 'image/png';
+    case 'webp': return 'image/webp';
+    case 'pdf': return 'application/pdf';
+    case 'zip': return 'application/zip';
+    default: return providedType || 'application/octet-stream';
+  }
+}
 
 interface ReceiverProgress {
   bytesTransferred: number;
@@ -87,7 +133,9 @@ interface ReceiverProgress {
 }
 
 export function useTransfer({
+  role,
   roomId: initialRoomId,
+  roomToken: initialRoomToken,
   file,
   passphrase,
   usePostQuantum = false,
@@ -105,6 +153,15 @@ export function useTransfer({
   const [securityCode, setSecurityCode] = useState<string | null>(null);
   const [encryptionMode, setEncryptionMode] = useState<string>('ECDH P-256 + AES-256-GCM');
   const [merkleVerified, setMerkleVerified] = useState<'idle' | 'verified' | 'mismatch'>('idle');
+  const [chatMessages, setChatMessages] = useState<PeerChatMessage[]>([]);
+  const [resumedChunks, setResumedChunks] = useState<number>(0);
+  const [peerPresence, setPeerPresence] = useState<PeerPresenceState>({
+    peerDetected: false,
+    via: null,
+    joinedAt: null,
+    answerReceived: false,
+    iceState: 'new',
+  });
 
   const passphraseRef = useRef<string | undefined>(passphrase);
   useEffect(() => {
@@ -122,7 +179,12 @@ export function useTransfer({
   const localPubKeyHexRef = useRef<string | null>(null);
   const localKyberRef = useRef<{ publicKey: Uint8Array; secretKey: Uint8Array } | null>(null);
   const kyberCipherTextHexRef = useRef<string | null>(null);
-  const roomTokenRef = useRef<string | null>(null);
+  const roomTokenRef = useRef<string | null>(initialRoomToken || null);
+  useEffect(() => {
+    if (initialRoomToken) {
+      roomTokenRef.current = initialRoomToken;
+    }
+  }, [initialRoomToken]);
   const roomAuthHashRef = useRef<string | null>(null);
   const expectedRemoteMerkleRef = useRef<string | null>(null);
 
@@ -153,6 +215,7 @@ export function useTransfer({
   const merkleTreeRef = useRef<MerkleTree | null>(null);
   const diskWriterRef = useRef<DiskWriter | null>(null);
   const signalPollerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const answerHeartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const stagingFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const receiverStartedRef = useRef<string | null>(null);
   const senderStartedRef = useRef<boolean>(false);
@@ -174,6 +237,19 @@ export function useTransfer({
   const telemetryIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const connectionTypeRef = useRef<string>('direct_host');
   const statsPollerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const receiverControlChannelRef = useRef<RTCDataChannel | null>(null);
+  const receiverPcRef = useRef<RTCPeerConnection | null>(null);
+  const startStreamingFileRef = useRef<((inputFile: File) => Promise<void>) | null>(null);
+  const setupReceiverChannelListenersRef = useRef<
+    ((
+      controlChannel: RTCDataChannel,
+      dataChannel: RTCDataChannel,
+      fileName: string,
+      fileSize: number,
+      dataChannels?: RTCDataChannel[],
+      cleanRoomId?: string
+    ) => (event: MessageEvent) => void) | null
+  >(null);
 
   const [logs, setLogs] = useState<{ id: string; timestamp: string; category: 'ICE' | 'SIGNAL' | 'CHANNEL' | 'ERROR' | 'DATA' | 'INFO'; message: string }[]>([]);
 
@@ -322,9 +398,11 @@ export function useTransfer({
       keepAliveRef.current?.stop();
       bbrRef.current?.stopPingLoop();
       if (signalPollerRef.current) clearInterval(signalPollerRef.current);
+      if (answerHeartbeatRef.current) clearInterval(answerHeartbeatRef.current);
       if (telemetryIntervalRef.current) clearInterval(telemetryIntervalRef.current);
       if (statsPollerRef.current) clearInterval(statsPollerRef.current);
       peerChannelsRef.current?.pc.close();
+      receiverPcRef.current?.close();
     };
   }, [releaseWakeLock]);
 
@@ -344,6 +422,15 @@ export function useTransfer({
     setReceivedSavedToDisk(false);
     setSecurityCode(null);
     setMerkleVerified('idle');
+    setChatMessages([]);
+    setResumedChunks(0);
+    setPeerPresence({
+      peerDetected: false,
+      via: null,
+      joinedAt: null,
+      answerReceived: false,
+      iceState: 'new',
+    });
     setEncryptionMode('ECDH P-256 + AES-256-GCM');
     if (receivedBlobUrlRef.current) {
       try { URL.revokeObjectURL(receivedBlobUrlRef.current); } catch {}
@@ -366,13 +453,25 @@ export function useTransfer({
       clearInterval(telemetryIntervalRef.current);
       telemetryIntervalRef.current = null;
     }
-    if (signalPollerRef.current) clearInterval(signalPollerRef.current);
+    if (signalPollerRef.current) {
+      clearInterval(signalPollerRef.current);
+      signalPollerRef.current = null;
+    }
+    if (answerHeartbeatRef.current) {
+      clearInterval(answerHeartbeatRef.current);
+      answerHeartbeatRef.current = null;
+    }
     if (statsPollerRef.current) clearInterval(statsPollerRef.current);
     if (stagingFallbackTimerRef.current) clearTimeout(stagingFallbackTimerRef.current);
     if (peerChannelsRef.current?.pc) {
       try { peerChannelsRef.current.pc.close(); } catch {}
       peerChannelsRef.current = null;
     }
+    if (receiverPcRef.current) {
+      try { receiverPcRef.current.close(); } catch {}
+      receiverPcRef.current = null;
+    }
+    receiverControlChannelRef.current = null;
     if (wsSignalerRef.current) {
       try { wsSignalerRef.current.close(); } catch {}
       wsSignalerRef.current = null;
@@ -410,7 +509,14 @@ export function useTransfer({
       clearInterval(telemetryIntervalRef.current);
       telemetryIntervalRef.current = null;
     }
-    if (signalPollerRef.current) clearInterval(signalPollerRef.current);
+    if (signalPollerRef.current) {
+      clearInterval(signalPollerRef.current);
+      signalPollerRef.current = null;
+    }
+    if (answerHeartbeatRef.current) {
+      clearInterval(answerHeartbeatRef.current);
+      answerHeartbeatRef.current = null;
+    }
     if (statsPollerRef.current) clearInterval(statsPollerRef.current);
     if (stagingFallbackTimerRef.current) clearTimeout(stagingFallbackTimerRef.current);
     bbrRef.current?.stopPingLoop();
@@ -419,6 +525,11 @@ export function useTransfer({
       try { peerChannelsRef.current.pc.close(); } catch {}
       peerChannelsRef.current = null;
     }
+    if (receiverPcRef.current) {
+      try { receiverPcRef.current.close(); } catch {}
+      receiverPcRef.current = null;
+    }
+    receiverControlChannelRef.current = null;
     if (wsSignalerRef.current) {
       try { wsSignalerRef.current.close(); } catch {}
       wsSignalerRef.current = null;
@@ -450,6 +561,11 @@ export function useTransfer({
       try { peerChannelsRef.current.pc.close(); } catch {}
       peerChannelsRef.current = null;
     }
+    if (receiverPcRef.current) {
+      try { receiverPcRef.current.close(); } catch {}
+      receiverPcRef.current = null;
+    }
+    receiverControlChannelRef.current = null;
     if (wsSignalerRef.current) {
       try { wsSignalerRef.current.close(); } catch {}
       wsSignalerRef.current = null;
@@ -466,6 +582,13 @@ export function useTransfer({
     kyberCipherTextHexRef.current = null;
     speedHistoryRef.current = [];
     setSecurityCode(null);
+    setPeerPresence({
+      peerDetected: false,
+      via: null,
+      joinedAt: null,
+      answerReceived: false,
+      iceState: 'new',
+    });
 
     senderStartedRef.current = true;
     compressionEnabledRef.current = true;
@@ -536,10 +659,20 @@ export function useTransfer({
         }
       }
 
+      await prefetchRuntimeIceServers(600);
       const channels = createSenderPeerConnection({ channelCount: DATA_CHANNEL_COUNT });
       peerChannelsRef.current = channels;
       startConnectionStatsPoller(channels.pc);
       senderReadyDataLabelsRef.current = new Set();
+
+      channels.pc.oniceconnectionstatechange = () => {
+        const ice = channels.pc.iceConnectionState;
+        setPeerPresence((prev) => ({
+          ...prev,
+          iceState: ice,
+          peerDetected: prev.peerDetected || ice === 'checking' || ice === 'connected' || ice === 'completed',
+        }));
+      };
 
       let hasStartedStreaming = false;
       let receiverReady = false;
@@ -550,7 +683,7 @@ export function useTransfer({
         if (stagingFallbackTimerRef.current) clearTimeout(stagingFallbackTimerRef.current);
         addLog('CHANNEL', 'Sender starting P2P stream to recipient!');
         setState('connected');
-        startStreamingFile(fileToStream);
+        void startStreamingFileRef.current?.(fileToStream);
       };
 
       const pendingReceiverCandidates: RTCIceCandidateInit[] = [];
@@ -629,15 +762,31 @@ export function useTransfer({
       // This is the ONLY reliable method for cross-device signaling on serverless
       // deployments where each HTTP request may hit a different process instance.
       const offerHash = await createInstantOfferHash(offerPayload);
+      const tokenQuery = roomTokenRef.current ? `?t=${encodeURIComponent(roomTokenRef.current)}` : '';
       const generatedShareUrl = typeof window !== 'undefined'
-        ? `${window.location.origin}/receive/${generatedRoomId}#offer=${offerHash}`
-        : `/receive/${generatedRoomId}#offer=${offerHash}`;
+        ? `${window.location.origin}/receive/${generatedRoomId}${tokenQuery}#offer=${offerHash}`
+        : `/receive/${generatedRoomId}${tokenQuery}#offer=${offerHash}`;
 
       // Initialise the sender WebSocketSignaler NOW (before sendSignalMessage is
       // called) so the relay broadcast goes out and so the sender can receive the
       // receiver's SDP answer over WebSocket when HTTP-polling hits a cold instance.
       const senderSignaler = new WebSocketSignaler(generatedRoomId, async (msg) => {
-        if (msg.action === 'submit_answer' && msg.answer) {
+        if (msg.action === 'peer_joined') {
+          setPeerPresence((prev) => ({
+            ...prev,
+            peerDetected: true,
+            via: prev.via || 'nostr_ws',
+            joinedAt: prev.joinedAt || Date.now(),
+          }));
+          addLog('SIGNAL', 'Recipient device entered room — awaiting handshake.');
+        } else if (msg.action === 'submit_answer' && msg.answer) {
+          setPeerPresence((prev) => ({
+            ...prev,
+            peerDetected: true,
+            via: 'nostr_ws',
+            joinedAt: prev.joinedAt || Date.now(),
+            answerReceived: true,
+          }));
           const ansStr = typeof msg.answer === 'string' ? msg.answer : JSON.stringify(msg.answer);
           if (lastAppliedAnswerRef.current !== ansStr && !channels.pc.remoteDescription) {
             lastAppliedAnswerRef.current = ansStr;
@@ -790,6 +939,7 @@ export function useTransfer({
               addLog('INFO', 'Receiver does not support CompressionStream. Disabling compression.');
             }
             if (Array.isArray(data.completedChunks) && data.completedChunks.length > 0) {
+              setResumedChunks(data.completedChunks.length);
               for (const idx of data.completedChunks) {
                 backpressureRef.current?.handleAck(idx);
               }
@@ -814,29 +964,48 @@ export function useTransfer({
             backpressureRef.current?.handleAck(data.chunkIndex, data.chunks);
           } else if (data.type === 'bbr_pong') {
             bbrRef.current?.handlePong(data.ts || performance.now());
+          } else if (data.type === 'peer_chat') {
+            const msgId = typeof data.id === 'string' ? data.id : `rx_${Date.now()}_${Math.random()}`;
+            const ts = typeof data.ts === 'number' ? data.ts : Date.now();
+            let text = '';
+            let encrypted = false;
+            if (typeof data.ivHex === 'string' && typeof data.cipherHex === 'string' && sessionKeyRef.current) {
+              text = await decryptPeerChatText(sessionKeyRef.current, data.ivHex, data.cipherHex);
+              encrypted = true;
+            } else if (typeof data.plainText === 'string') {
+              text = sanitizeChatText(data.plainText);
+            }
+            if (text) {
+              setChatMessages((prev) =>
+                prev.some((m) => m.id === msgId)
+                  ? prev
+                  : [...prev.slice(-99), { id: msgId, sender: 'receiver', text, timestamp: ts, encrypted }]
+              );
+            }
           }
         } catch {}
       };
 
       let lastOfferPushTime = Date.now();
+      let lastAnswerPollTime = 0;
+      const seenReceiverCands = new Set<string>();
 
       // 4. Offer heartbeat — re-publish offer every 2 s until peer connects.
       //    Nostr (kind 30078, stored) handles real-time answer + ICE delivery via senderSignaler.
-      //    KV-backed /api/signal is a secondary path for clients that can't reach Nostr relays.
+      //    KV-backed /api/signal is a reliable fallback polled deterministically at 2 Hz.
       signalPollerRef.current = setInterval(async () => {
+        const now = Date.now();
         // Re-broadcast offer so late-joining receivers can pick it up
-        if (!channels.pc.remoteDescription && Date.now() - lastOfferPushTime > 2000) {
-          lastOfferPushTime = Date.now();
+        if (!channels.pc.remoteDescription && now - lastOfferPushTime > 2000) {
+          lastOfferPushTime = now;
           sendSignalMessage(generatedRoomId, {
             action: 'submit_offer',
             offer: offerPayload,
           });
         }
 
-        // KV fallback: poll /api/signal for answer + receiver candidates in case
-        // the Nostr path didn't deliver (e.g. relay blocked on this network).
-        // This runs at 1 Hz — slow, but guaranteed via Cloudflare KV shared state.
-        if (Date.now() % 1000 < 250) {
+        if (now - lastAnswerPollTime >= 500) {
+          lastAnswerPollTime = now;
           try {
             const pollHeaders: Record<string, string> = {};
             if (roomTokenRef.current) pollHeaders['x-room-token'] = roomTokenRef.current;
@@ -844,7 +1013,23 @@ export function useTransfer({
             if (res.ok) {
               const data = await res.json();
 
+              if (data.peerJoinedAt) {
+                setPeerPresence((prev) => ({
+                  ...prev,
+                  peerDetected: true,
+                  via: prev.via || 'signal_api',
+                  joinedAt: prev.joinedAt || data.peerJoinedAt,
+                }));
+              }
+
               if (data.answer && !channels.pc.remoteDescription) {
+                setPeerPresence((prev) => ({
+                  ...prev,
+                  peerDetected: true,
+                  via: 'signal_api',
+                  joinedAt: prev.joinedAt || Date.now(),
+                  answerReceived: true,
+                }));
                 const ansStr = JSON.stringify(data.answer);
                 if (lastAppliedAnswerRef.current !== ansStr) {
                   lastAppliedAnswerRef.current = ansStr;
@@ -866,7 +1051,11 @@ export function useTransfer({
 
               if (data.receiverCandidates?.length > 0 && channels.pc.remoteDescription) {
                 for (const cand of data.receiverCandidates) {
-                  await processReceiverCandidate(cand);
+                  const candKey = JSON.stringify(cand);
+                  if (!seenReceiverCands.has(candKey)) {
+                    seenReceiverCands.add(candKey);
+                    await processReceiverCandidate(cand);
+                  }
                 }
               }
             }
@@ -886,7 +1075,7 @@ export function useTransfer({
       setErrorMsg(message);
       setState('error');
     }
-  }, [file, ttlHours, maxDownloads]);
+  }, [file, ttlHours, maxDownloads, addLog, sendSignalMessage, startConnectionStatsPoller]);
 
   /**
    * Start File Streaming Loop (Sender Side)
@@ -917,7 +1106,8 @@ export function useTransfer({
 
     const totalSize = inputFile.size;
     const senderProgress = { offset: 0, chunkIndex: 0 };
-    const chunkSize = scaler.getChunkSize();
+    const sctpLimit = channels.pc.sctp?.maxMessageSize ? Math.floor(channels.pc.sctp.maxMessageSize) : 65536;
+    const chunkSize = Math.max(8192, Math.min(scaler.getChunkSize(), sctpLimit - 256));
     const totalChunksEstimate = Math.ceil(totalSize / chunkSize);
 
     // Transmit fixed protocol parameters before the first data packet.
@@ -925,7 +1115,7 @@ export function useTransfer({
       type: 'metadata',
       fileName: inputFile.name,
       fileSize: totalSize,
-      mimeType: inputFile.type,
+      mimeType: inferTransferMime(inputFile.name, inputFile.type),
       chunkSize,
     });
     let metadataSent = false;
@@ -1115,10 +1305,10 @@ export function useTransfer({
         const openChannels = activeChannels.filter((ch) => ch.readyState === 'open');
         if (openChannels.length === 0) {
           const pcState = channels.pc.connectionState;
-          if (pcState === 'failed' || pcState === 'closed' || pcState === 'disconnected') {
+          if (pcState === 'failed' || pcState === 'closed') {
             throw new Error(`WebRTC connection ${pcState} — aborting transfer.`);
           }
-          await new Promise((r) => setTimeout(r, 2));
+          await new Promise((r) => setTimeout(r, 15));
           continue;
         }
 
@@ -1130,21 +1320,20 @@ export function useTransfer({
           }
         }
 
-        // High-throughput burst: rotate across ALL open channels in round-robin.
-        // BURST_SIZE controls how many packets we send per event-loop iteration.
-        const BURST_SIZE = 512;
+        // High-throughput paced burst: keep queued bytes under Chromium/Safari SCTP limit
+        const BURST_SIZE = 24;
         let burstSent = 0;
         let consecutiveErrors = 0;
         const numChannels = openChannels.length;
         while (preBufferQueue.length > 0 && burstSent < BURST_SIZE) {
           const targetChannel = openChannels[senderProgress.chunkIndex % numChannels];
-          const canSend = backpressure.canSend(targetChannel);
+          const canSend = backpressure.canSend(targetChannel, openChannels);
           if (!canSend) {
             // Try an alternate channel — one may be ready while another is backpressured
             let found = false;
             for (let ci = 1; ci < numChannels; ci++) {
               const altChannel = openChannels[(senderProgress.chunkIndex + ci) % numChannels];
-              if (backpressure.canSend(altChannel)) {
+              if (backpressure.canSend(altChannel, openChannels)) {
                 const item = preBufferQueue.shift()!;
                 try {
                   altChannel.send(item.packet as ArrayBufferView<ArrayBuffer>);
@@ -1327,7 +1516,11 @@ export function useTransfer({
   /**
    * Start Receiver Transfer Room — Reads Offer INSTANTLY from URL Hash (< 1ms!)
    */
-  const startReceiver = useCallback(async (targetRoomId: string, fileHandle?: any, providedOffer?: any) => {
+  const startReceiver = useCallback(async (
+    targetRoomId: string,
+    fileHandle?: Parameters<DiskWriter['init']>[0],
+    providedOffer?: InstantOfferPayload | null
+  ) => {
     if (receiverStartedRef.current === targetRoomId) {
       console.log('[Transfer] Receiver already started for room:', targetRoomId);
       return;
@@ -1379,9 +1572,9 @@ export function useTransfer({
       if (!offerPayload || !offerPayload.sdp) {
         addLog('SIGNAL', 'SDP Offer not in URL or memory. Listening on all channels...');
 
-        offerPayload = await new Promise<any>((resolve) => {
+        offerPayload = await new Promise<InstantOfferPayload | null>((resolve) => {
           let resolved = false;
-          const tryResolve = (payload: any) => {
+          const tryResolve = (payload: InstantOfferPayload | null | undefined) => {
             if (resolved || !payload?.sdp) return;
             resolved = true;
             resolve(payload);
@@ -1419,10 +1612,11 @@ export function useTransfer({
           // --- Channel 3: Public Nostr multi-relay (cross-device) ---
           let relaySignaler: WebSocketSignaler | null = null;
           try {
-            relaySignaler = new WebSocketSignaler(cleanRoomId, (d: any) => {
-              if (d?.action === 'submit_offer' && d?.offer?.sdp) {
+            relaySignaler = new WebSocketSignaler(cleanRoomId, (d) => {
+              const relayOffer = d?.offer as InstantOfferPayload | undefined;
+              if (d?.action === 'submit_offer' && relayOffer?.sdp) {
                 addLog('SIGNAL', 'Got SDP Offer via Nostr relay!');
-                tryResolve(d.offer);
+                tryResolve(relayOffer);
               }
             });
             relaySignaler.connect();
@@ -1433,7 +1627,9 @@ export function useTransfer({
           const httpPoll = async () => {
             for (let attempt = 0; attempt < 300 && !resolved; attempt++) {
               try {
-                const res = await fetch(`/api/signal?roomId=${cleanRoomId}`);
+                const pollHeaders: Record<string, string> = {};
+                if (roomTokenRef.current) pollHeaders['x-room-token'] = roomTokenRef.current;
+                const res = await fetch(`/api/signal?roomId=${cleanRoomId}`, { headers: pollHeaders });
                 if (res.ok) {
                   const data = await res.json();
                   if (data.offer?.sdp) {
@@ -1446,7 +1642,10 @@ export function useTransfer({
               await new Promise((r) => setTimeout(r, 200));
             }
             httpDone = true;
-            if (!resolved) tryResolve(null);
+            if (!resolved) {
+              resolved = true;
+              resolve(null);
+            }
           };
           void httpPoll();
 
@@ -1465,7 +1664,10 @@ export function useTransfer({
         throw new Error('The sender offer is unavailable. Ask the sender to create a new transfer link.');
       }
 
-      roomTokenRef.current = typeof offerPayload.roomToken === 'string' ? offerPayload.roomToken : null;
+      if (typeof offerPayload.roomToken === 'string' && offerPayload.roomToken) {
+        roomTokenRef.current = offerPayload.roomToken;
+      }
+      await prefetchRuntimeIceServers(600);
 
       const fileName = offerPayload?.fileName || initialFileName;
       const fileSize = offerPayload?.fileSize || initialFileSize;
@@ -1511,6 +1713,9 @@ export function useTransfer({
       // Derive passphrase key OR automatic per-room ECDH / Hybrid ML-KEM-1024 key BEFORE announcing ready
       const activeRxPassphrase = passphraseRef.current;
       if (activeRxPassphrase) {
+        if (typeof window === 'undefined' || !window.crypto?.subtle) {
+          throw new Error('Password-encrypted rooms require HTTPS or localhost WebCrypto support in this browser.');
+        }
         const enc = new TextEncoder();
         const salt = enc.encode(`peervault-salt-${cleanRoomId}`);
         sessionKeyRef.current = await deriveKeyFromPassphrase(activeRxPassphrase, salt);
@@ -1592,16 +1797,18 @@ export function useTransfer({
             const activeData = channels.dataChannel || channels.controlChannel;
             if (activeControl && activeData && !currentPacketHandler) {
               activeReceiverControlChannel = activeControl;
+              receiverControlChannelRef.current = activeControl;
               setState('connected');
               addLog('CHANNEL', 'Receiver WebRTC connection established!');
-              currentPacketHandler = setupReceiverChannelListeners(
-                activeControl,
-                activeData,
-                fileName,
-                fileSize,
-                channels.dataChannels,
-                cleanRoomId
-              );
+              currentPacketHandler =
+                setupReceiverChannelListenersRef.current?.(
+                  activeControl,
+                  activeData,
+                  fileName,
+                  fileSize,
+                  channels.dataChannels,
+                  cleanRoomId
+                ) || null;
               if (channels.dataChannels) {
                 for (const ch of channels.dataChannels) {
                   attachChannelListener(ch);
@@ -1618,7 +1825,16 @@ export function useTransfer({
             attachChannelListener(newChannel);
           }
         );
+        receiverPcRef.current = pc;
         startConnectionStatsPoller(pc);
+        pc.oniceconnectionstatechange = () => {
+          const ice = pc.iceConnectionState;
+          setPeerPresence((prev) => ({
+            ...prev,
+            iceState: ice,
+            peerDetected: prev.peerDetected || ice === 'checking' || ice === 'connected' || ice === 'completed',
+          }));
+        };
 
         const pendingSenderCandidates: RTCIceCandidateInit[] = [];
 
@@ -1699,19 +1915,36 @@ export function useTransfer({
           sendSignalMessage(cleanRoomId, { action: 'submit_answer', answer: finalAnswer });
         sendAnswer();
 
+        if (answerHeartbeatRef.current) clearInterval(answerHeartbeatRef.current);
         const answerHeartbeat = setInterval(() => {
           const s = pc.connectionState;
           if (s === 'connected' || s === 'closed' || s === 'failed') {
             clearInterval(answerHeartbeat);
+            if (answerHeartbeatRef.current === answerHeartbeat) {
+              answerHeartbeatRef.current = null;
+            }
             return;
           }
           sendAnswer();
         }, 2000);
+        answerHeartbeatRef.current = answerHeartbeat;
 
         // Sender ICE candidates — primary path: Nostr signaler (line above, real-time).
-        // KV fallback at 1 Hz for networks that block WebSocket connections to Nostr relays.
+        // KV fallback polled deterministically at 2 Hz until connected.
+        let lastCandidatePollTime = 0;
+        const seenSenderCands = new Set<string>();
         signalPollerRef.current = setInterval(async () => {
-          if (Date.now() % 1000 < 250) {
+          const connState = pc.connectionState;
+          if (connState === 'connected' || connState === 'closed') {
+            if (signalPollerRef.current) {
+              clearInterval(signalPollerRef.current);
+              signalPollerRef.current = null;
+            }
+            return;
+          }
+          const now = Date.now();
+          if (now - lastCandidatePollTime >= 500) {
+            lastCandidatePollTime = now;
             try {
               const rxPollHeaders: Record<string, string> = {};
               if (roomTokenRef.current) rxPollHeaders['x-room-token'] = roomTokenRef.current;
@@ -1720,7 +1953,11 @@ export function useTransfer({
                 const data = await res.json();
                 if (pc.remoteDescription && data.senderCandidates?.length > 0) {
                   for (const cand of data.senderCandidates) {
-                    await processSenderCandidate(cand);
+                    const candKey = JSON.stringify(cand);
+                    if (!seenSenderCands.has(candKey)) {
+                      seenSenderCands.add(candKey);
+                      await processSenderCandidate(cand);
+                    }
                   }
                 }
               }
@@ -1735,7 +1972,7 @@ export function useTransfer({
       setState('error');
 
     }
-  }, []);
+  }, [addLog, sendSignalMessage, startConnectionStatsPoller]);
 
   /**
    * DataChannel Listener Setup for Receiver
@@ -1942,7 +2179,7 @@ export function useTransfer({
               actualFileSize = msg.fileSize;
               diskWriterRef.current?.setFileSize(msg.fileSize);
             }
-            if (Number.isInteger(msg.chunkSize) && msg.chunkSize >= 16 * 1024 && msg.chunkSize <= 1024 * 1024) {
+            if (Number.isInteger(msg.chunkSize) && msg.chunkSize >= 8 * 1024 && msg.chunkSize <= 1024 * 1024) {
               nominalChunkSize = msg.chunkSize;
             }
             const progress = syncExpectedTotals();
@@ -1980,11 +2217,33 @@ export function useTransfer({
               actualFileSize = msg.fileSize;
               diskWriterRef.current?.setFileSize(msg.fileSize);
             }
-            if (Number.isInteger(msg.totalChunks) && msg.totalChunks > 0) {
-              nominalChunkSize = actualFileSize > 0 && msg.totalChunks > 0 ? Math.ceil(actualFileSize / msg.totalChunks) : nominalChunkSize;
+            if (Number.isInteger(msg.chunkSize) && msg.chunkSize >= 8 * 1024 && msg.chunkSize <= 1024 * 1024) {
+              nominalChunkSize = msg.chunkSize;
             }
             syncExpectedTotals();
             tryCompleteIfReady();
+          } else if (msg.type === 'peer_chat') {
+            const msgId = typeof msg.id === 'string' ? msg.id : `rx_${Date.now()}_${Math.random()}`;
+            const ts = typeof msg.ts === 'number' ? msg.ts : Date.now();
+            void (async () => {
+              try {
+                let text = '';
+                let encrypted = false;
+                if (typeof msg.ivHex === 'string' && typeof msg.cipherHex === 'string' && sessionKeyRef.current) {
+                  text = await decryptPeerChatText(sessionKeyRef.current, msg.ivHex, msg.cipherHex);
+                  encrypted = true;
+                } else if (typeof msg.plainText === 'string') {
+                  text = sanitizeChatText(msg.plainText);
+                }
+                if (text) {
+                  setChatMessages((prev) =>
+                    prev.some((m) => m.id === msgId)
+                      ? prev
+                      : [...prev.slice(-99), { id: msgId, sender: 'sender', text, timestamp: ts, encrypted }]
+                  );
+                }
+              } catch {}
+            })();
           }
         } catch {}
       };
@@ -2059,13 +2318,17 @@ export function useTransfer({
           }
         }
 
-        if (packetChunkSize >= 16 * 1024 && packetChunkSize <= 1024 * 1024) {
+        if (packetChunkSize >= 8 * 1024 && packetChunkSize <= 1024 * 1024) {
           nominalChunkSize = packetChunkSize;
         }
         const progress = syncExpectedTotals();
 
         if (diskWriterRef.current) {
-          const writeOffset = chunkIndex * nominalChunkSize;
+          const effectiveChunkSize =
+            packetChunkSize >= 8 * 1024 && packetChunkSize <= 1024 * 1024
+              ? packetChunkSize
+              : nominalChunkSize;
+          const writeOffset = chunkIndex * effectiveChunkSize;
           await diskWriterRef.current.writeChunk(payload, writeOffset, chunkIndex);
           writtenChunkSet.add(chunkIndex);
           while (writtenChunkSet.has(contiguousAckIndex + 1)) {
@@ -2162,6 +2425,7 @@ export function useTransfer({
         const previousSession = cleanRoomId ? await getResumeSession(cleanRoomId) : null;
         const resumedBitmap = previousSession?.completedChunksBitmap || [];
         if (resumedBitmap.length > 0) {
+          setResumedChunks(resumedBitmap.length);
           resumedBitmap.forEach((idx) => {
             seenChunkSet.add(idx);
             writtenChunkSet.add(idx);
@@ -2203,6 +2467,64 @@ export function useTransfer({
   };
 
   useEffect(() => {
+    startStreamingFileRef.current = startStreamingFile;
+    setupReceiverChannelListenersRef.current = setupReceiverChannelListeners;
+  });
+
+  const sendChatMessage = useCallback(async (rawText: string): Promise<boolean> => {
+    const cleanText = sanitizeChatText(rawText);
+    if (!cleanText) return false;
+
+    const channel =
+      role === 'sender'
+        ? peerChannelsRef.current?.controlChannel
+        : receiverControlChannelRef.current || peerChannelsRef.current?.controlChannel;
+    if (!channel || channel.readyState !== 'open') {
+      return false;
+    }
+
+    const msgId = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const ts = Date.now();
+    let encrypted = false;
+
+    try {
+      if (sessionKeyRef.current) {
+        const { ivHex, cipherHex } = await encryptPeerChatText(sessionKeyRef.current, cleanText);
+        channel.send(JSON.stringify({ type: 'peer_chat', id: msgId, ts, ivHex, cipherHex }));
+        encrypted = true;
+      } else {
+        channel.send(JSON.stringify({ type: 'peer_chat', id: msgId, ts, plainText: cleanText }));
+      }
+    } catch {
+      return false;
+    }
+
+    setChatMessages((prev) => [
+      ...prev.slice(-99),
+      { id: msgId, sender: role, text: cleanText, timestamp: ts, encrypted },
+    ]);
+    addLog('CHANNEL', `Sent peer chat message (${cleanText.length} chars)`);
+    return true;
+  }, [role, addLog]);
+
+  const buildDiagnosticsJson = useCallback(() => {
+    const report = buildTransferDiagnosticsReport({
+      role,
+      roomId,
+      shareUrl,
+      state,
+      encryptionMode,
+      securityCode,
+      merkleVerified,
+      resumedChunks,
+      telemetry,
+      logs,
+      errorMsg,
+    });
+    return JSON.stringify(report, null, 2);
+  }, [role, roomId, shareUrl, state, encryptionMode, securityCode, merkleVerified, resumedChunks, telemetry, logs, errorMsg]);
+
+  useEffect(() => {
     const poller = signalPollerRef.current;
     const stagingTimer = stagingFallbackTimerRef.current;
     return () => {
@@ -2224,11 +2546,16 @@ export function useTransfer({
     securityCode,
     encryptionMode,
     merkleVerified,
+    chatMessages,
+    resumedChunks,
+    peerPresence,
     logs,
     clearLogs,
     startSender,
     startReceiver,
     abortTransfer,
     resetTransfer,
+    sendChatMessage,
+    buildDiagnosticsJson,
   };
 }

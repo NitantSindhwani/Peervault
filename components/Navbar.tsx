@@ -36,31 +36,34 @@ export function Navbar() {
 
   return (
     <>
-      <header className="sticky top-0 z-50 bg-[var(--bg-main)]/92 backdrop-blur-md border-b border-[var(--border-color)]">
+      <header className="sticky top-0 z-50 bg-[var(--bg-main)]/85 backdrop-blur-xl border-b border-[var(--border-color)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           
           {/* Brand Logo — Clean Swiss Hardware Wordmark */}
           <Link href="/" className="flex items-center gap-2.5 group shrink-0">
-            <span className="w-7 h-7 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] flex items-center justify-center group-hover:border-[var(--accent)] transition-colors">
-              <span className="w-2.5 h-2.5 bg-[var(--accent)] rotate-45 block" />
+            <span className="w-7 h-7 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] flex items-center justify-center group-hover:border-[var(--accent)] transition-colors">
+              <span className="w-2.5 h-2.5 bg-[var(--accent)] rotate-45 block shadow-[0_0_12px_rgba(255,84,36,0.55)]" />
             </span>
             <span className="font-display text-base font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap">
               PeerVault
             </span>
-            <span className="hidden sm:inline-block font-mono text-[10px] text-[var(--text-muted)] border border-[var(--border-color)] px-1.5 py-0.5 rounded uppercase">
+            <span className="hidden sm:inline-block font-mono text-[10px] text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-color)] px-1.5 py-0.5 rounded uppercase">
               P2P
             </span>
           </Link>
 
-          {/* Desktop Navigation — Single clean line */}
-          <nav aria-label="Main Navigation" className="hidden md:flex items-center gap-1">
+          {/* Desktop Navigation — Floating Inset Pill Channel */}
+          <nav
+            aria-label="Main Navigation"
+            className="hidden md:flex items-center gap-0.5 p-1 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)]"
+          >
             {navLinks.map((item) => {
               const active = isActive(item.href);
               return (
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`relative px-3.5 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-2 whitespace-nowrap ${
+                  className={`relative z-10 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                     active
                       ? 'text-[var(--text-primary)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -69,7 +72,7 @@ export function Navbar() {
                   {active && (
                     <motion.span
                       layoutId="navActiveBar"
-                      className="absolute inset-0 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] -z-10"
+                      className="absolute inset-0 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] -z-10"
                       transition={{ type: 'spring', stiffness: 420, damping: 34 }}
                     />
                   )}
@@ -87,7 +90,7 @@ export function Navbar() {
             <button
               type="button"
               onClick={() => setIsMuted(soundEngine.toggleMute())}
-              className="p-2 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+              className="p-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
               title={isMuted ? 'Unmute UI Sound' : 'Mute UI Sound'}
               aria-label={isMuted ? 'Unmute audio feedback' : 'Mute audio feedback'}
             >
@@ -104,7 +107,7 @@ export function Navbar() {
                 soundEngine.playHoverClick();
                 setIsScannerOpen(true);
               }}
-              className="px-3 py-2 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-medium whitespace-nowrap"
+              className="px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-medium whitespace-nowrap"
               title="Scan PeerVault QR Code"
               aria-label="Scan PeerVault QR Code"
             >
@@ -114,7 +117,7 @@ export function Navbar() {
 
             <Link
               href="/send"
-              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-95 active:scale-[0.98] shadow-[0_0_24px_rgba(255,84,36,0.22)] transition-all cursor-pointer whitespace-nowrap"
             >
               <span>Send File</span>
               <ArrowUpRight className="w-3.5 h-3.5" weight="bold" />

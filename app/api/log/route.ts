@@ -186,5 +186,6 @@ export async function GET(request: NextRequest) {
     totalBytesStreamed,
     activeRooms,
     logs: mergedLogs,
+    kvPersisted: Boolean(kv),
   });
 }

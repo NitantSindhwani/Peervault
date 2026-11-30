@@ -33,7 +33,7 @@ export function ArchitectureDiagram() {
       subtitle: 'Serverless Multi-Relay Handshake',
       desc: 'Send the generated link or let your peer scan the high-contrast QR code. BroadcastChannel, Nostr relays, and fallback signaling negotiate ICE candidates in parallel.',
       codeLabel: 'HANDSHAKE',
-      codeLine: 'DTLS 1.3 + SCTP association -> control + data_0..data_11 open',
+      codeLine: 'DTLS 1.3 + SCTP association -> control + data_0..data_3 open',
       tips: [
         'Same-LAN discovery detects local IP automatically on localhost',
         'Works across iOS, Android, macOS, Windows, and Linux browsers',

@@ -453,4 +453,221 @@ test.describe('PeerVault Production Feature & Security Verification Suite', () =
     await ctxA.close();
     await ctxB.close();
   });
+
+  test('Encrypted Peer Chat exchanges messages bidirectionally over open WebRTC control lane', async ({ browser }) => {
+    test.setTimeout(60000);
+    const senderCtx = await browser.newContext();
+    const receiverCtx = await browser.newContext();
+    const senderPage = await senderCtx.newPage();
+    const receiverPage = await receiverCtx.newPage();
+
+    await senderPage.goto('/send');
+    await senderPage.getByRole('button', { name: /Encrypted Note \/ Code/i }).click();
+    await senderPage.locator('#note-filename-input').fill('chat-session.txt');
+    await senderPage.locator('#note-content-input').fill('Side-channel session payload');
+    await senderPage.getByRole('button', { name: /Encrypt & Generate Note Link/i }).click();
+
+    const shareInput = senderPage.locator('#share-link-url-input');
+    await expect(shareInput).toBeVisible({ timeout: 10000 });
+    const shareUrl = await shareInput.inputValue();
+
+    await receiverPage.goto(shareUrl);
+    await receiverPage.getByRole('button', { name: /Accept & Receive File/i }).click();
+    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 20000 });
+
+    // Sender opens PeerChatPanel and sends an encrypted note
+    await senderPage.locator('#peer-chat-toggle').click();
+    await senderPage.locator('#peer-chat-input').fill('Checksum confirmed from sender');
+    await senderPage.locator('#peer-chat-send-btn').click();
+    await expect(senderPage.locator('#peer-chat-messages')).toContainText('Checksum confirmed from sender');
+
+    // Receiver observes unread pill, opens chat, verifies message + replies
+    await expect(receiverPage.locator('[data-testid="peer-chat-unread"]')).toContainText('1 new', { timeout: 10000 });
+    await receiverPage.locator('#peer-chat-toggle').click();
+    await expect(receiverPage.locator('#peer-chat-messages')).toContainText('Checksum confirmed from sender');
+    await expect(receiverPage.locator('#peer-chat-messages')).toContainText('AES-GCM');
+
+    await receiverPage.locator('#peer-chat-input').fill('File decrypted cleanly on receiver');
+    await receiverPage.locator('#peer-chat-send-btn').click();
+    await expect(senderPage.locator('#peer-chat-messages')).toContainText('File decrypted cleanly on receiver', {
+      timeout: 10000,
+    });
+
+    await senderCtx.close();
+    await receiverCtx.close();
+  });
+
+  test('ArchiveExplorer filters entries live and computes per-entry BLAKE3 Merkle digest', async ({ browser }) => {
+    test.setTimeout(60000);
+    const senderCtx = await browser.newContext();
+    const receiverCtx = await browser.newContext();
+    const senderPage = await senderCtx.newPage();
+    const receiverPage = await receiverCtx.newPage();
+
+    await senderPage.goto('/send');
+    await senderPage.locator('#file-input').setInputFiles([
+      'd:/Peervault/scratch/test-note.txt',
+      'd:/Peervault/scratch/test-playable.mp4',
+    ]);
+    await senderPage.getByRole('button', { name: /Generate Instant Sharing Link/i }).click();
+    const shareUrl = await senderPage.locator('#share-link-url-input').inputValue();
+
+    await receiverPage.goto(shareUrl);
+    await receiverPage.getByRole('button', { name: /Accept & Receive File/i }).click();
+    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 20000 });
+    await expect(receiverPage.locator('#archive-search-input')).toBeVisible({ timeout: 10000 });
+
+    // Filter entries cleanly
+    await receiverPage.locator('#archive-search-input').fill('playable');
+    await expect(receiverPage.getByText('1/2 files')).toBeVisible();
+    await expect(receiverPage.locator('[data-testid="archive-entry-row"]')).toHaveCount(1);
+    await expect(receiverPage.locator('[data-testid="archive-entry-row"]').first()).toContainText('test-playable.mp4');
+
+    await receiverPage.locator('#archive-search-input').fill('');
+    await expect(receiverPage.getByText('2 files')).toBeVisible();
+    await expect(receiverPage.locator('[data-testid="archive-entry-row"]')).toHaveCount(2);
+
+    // Compute per-entry BLAKE3 Merkle Root matching Offline Verifier
+    const noteRow = receiverPage.locator('[data-testid="archive-entry-row"]', { hasText: 'test-note.txt' });
+    await noteRow.getByRole('button', { name: /BLAKE3/i }).click();
+    const hashBanner = noteRow.locator('[data-testid="archive-entry-hash"]');
+    await expect(hashBanner).toBeVisible({ timeout: 5000 });
+    await expect(hashBanner).toContainText(/BLAKE3:\s*[0-9a-f]{64}/);
+    await expect(hashBanner.getByRole('link', { name: 'Verify' })).toHaveAttribute('href', /\/verify\?root=[0-9a-f]{64}/);
+
+    await senderCtx.close();
+    await receiverCtx.close();
+  });
+
+  test('Diagnostics JSON export redacts SDP hashes and API endpoints enforce auth/tokens', async ({ browser, page }) => {
+    test.setTimeout(60000);
+
+    // 1. Admin Telemetry API returns 401 without valid secret key
+    const unauthLogs = await page.request.get('/api/log');
+    expect(unauthLogs.status()).toBe(401);
+
+    // 2. Signal capability token protects protected rooms against unauthorized poll/answer
+    const capRoom = `pw_cap_${Date.now()}`;
+    const rawToken = 'cap_secret_xyz_999';
+    const authHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+    const createRes = await page.request.post('/api/signal', {
+      data: {
+        roomId: capRoom,
+        action: 'submit_offer',
+        authHash,
+        offer: { sdp: '{"type":"offer","sdp":"v=0"}' },
+      },
+    });
+    expect(createRes.status()).toBe(200);
+
+    const noTokenGet = await page.request.get(`/api/signal?roomId=${capRoom}`);
+    expect(noTokenGet.status()).toBe(403);
+
+    const wrongTokenPost = await page.request.post('/api/signal', {
+      headers: { 'x-room-token': 'wrong-token' },
+      data: { roomId: capRoom, action: 'submit_answer', answer: { type: 'answer', sdp: 'v=0' } },
+    });
+    expect(wrongTokenPost.status()).toBe(403);
+
+    const validTokenGet = await page.request.get(`/api/signal?roomId=${capRoom}`, {
+      headers: { 'x-room-token': rawToken },
+    });
+    expect(validTokenGet.status()).toBe(200);
+    const validBody = (await validTokenGet.json()) as Record<string, unknown>;
+    expect(validBody.authHash).toBeUndefined();
+
+    // 3. Diagnostics JSON export strips #offer hash from sender link
+    const senderCtx = await browser.newContext({ acceptDownloads: true });
+    const receiverCtx = await browser.newContext({ acceptDownloads: true });
+    const senderPage = await senderCtx.newPage();
+    const receiverPage = await receiverCtx.newPage();
+
+    await senderPage.goto('/send');
+    await senderPage.getByRole('button', { name: /Encrypted Note \/ Code/i }).click();
+    await senderPage.locator('#note-filename-input').fill('diag-note.txt');
+    await senderPage.locator('#note-content-input').fill('Diagnostics export check payload');
+    await senderPage.getByRole('button', { name: /Encrypt & Generate Note Link/i }).click();
+
+    const shareUrl = await senderPage.locator('#share-link-url-input').inputValue();
+    await receiverPage.goto(shareUrl);
+    await receiverPage.getByRole('button', { name: /Accept & Receive File/i }).click();
+    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 20000 });
+
+    const [senderDownload] = await Promise.all([
+      senderPage.waitForEvent('download'),
+      senderPage.locator('[data-testid="export-diagnostics-btn"]').click(),
+    ]);
+    const senderPath = await senderDownload.path();
+    expect(senderPath).toBeTruthy();
+    const diagJson = JSON.parse(fs.readFileSync(senderPath!, 'utf8')) as {
+      schemaVersion: string;
+      role: string;
+      redactedShareUrl: string | null;
+      telemetry: { merkleRoot: string | null };
+      logs: unknown[];
+    };
+
+    expect(diagJson.schemaVersion).toBe('1.0');
+    expect(diagJson.role).toBe('sender');
+    expect(diagJson.redactedShareUrl).toBeTruthy();
+    expect(diagJson.redactedShareUrl?.includes('#')).toBe(false);
+    expect(diagJson.telemetry.merkleRoot?.length).toBe(64);
+    expect(diagJson.logs.length).toBeGreaterThan(0);
+
+    await senderCtx.close();
+    await receiverCtx.close();
+  });
+
+  test('QR short URL without #offer resolves room via token-auth /api/signal, notifies sender live, and streams MP4 video', async ({ browser }) => {
+    test.setTimeout(60000);
+    const senderCtx = await browser.newContext();
+    const receiverCtx = await browser.newContext();
+    const senderPage = await senderCtx.newPage();
+    const receiverPage = await receiverCtx.newPage();
+
+    await senderPage.goto('/send');
+    await senderPage.locator('#file-input').setInputFiles('d:/Peervault/scratch/test-playable.mp4');
+    await expect(senderPage.getByText('test-playable.mp4').first()).toBeVisible();
+    await expect(senderPage.getByText(/^0 B$/)).toHaveCount(0);
+
+    await senderPage.getByRole('button', { name: /Generate Instant Sharing Link/i }).click();
+    const shareInput = senderPage.locator('#share-link-url-input');
+    await expect(shareInput).toBeVisible({ timeout: 10000 });
+    const fullShareUrl = await shareInput.inputValue();
+
+    // Strip #offer= hash to replicate scanning the QR code directly (?t= token preserved, zero hash)
+    expect(fullShareUrl).toContain('?t=');
+    const qrShortUrl = fullShareUrl.split('#')[0];
+
+    await expect(senderPage.locator('[data-testid="sender-peer-status"]')).toContainText(/Awaiting 2nd Device/i);
+
+    await receiverPage.goto(qrShortUrl);
+    await expect(receiverPage.getByRole('button', { name: /Accept & Receive File/i })).toBeVisible({ timeout: 15000 });
+
+    // Sender must recognize 2nd device BEFORE recipient even taps Accept
+    await expect(senderPage.locator('[data-testid="sender-peer-status"]')).toContainText(/2nd Device Online/i, {
+      timeout: 10000,
+    });
+
+    await receiverPage.getByRole('button', { name: /Accept & Receive File/i }).click();
+    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 20000 });
+
+    const rxVideo = receiverPage.locator('video').first();
+    await expect(rxVideo).toBeVisible({ timeout: 10000 });
+    await expect.poll(async () => {
+      return await rxVideo.evaluate((el: HTMLVideoElement) => ({
+        readyState: el.readyState,
+        videoWidth: el.videoWidth,
+        error: el.error ? el.error.code : null,
+      }));
+    }, { timeout: 10000 }).toMatchObject({
+      readyState: expect.any(Number),
+      error: null,
+    });
+    expect(await rxVideo.evaluate((el: HTMLVideoElement) => el.videoWidth)).toBeGreaterThan(0);
+
+    await senderCtx.close();
+    await receiverCtx.close();
+  });
 });

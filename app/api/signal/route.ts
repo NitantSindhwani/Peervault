@@ -24,6 +24,7 @@ interface SignalState {
   authHash?: string;
   offer?: Record<string, unknown>;
   answer?: Record<string, unknown> | string;
+  peerJoinedAt?: number;
   senderCandidates: IceCandidateRecord[];
   receiverCandidates: IceCandidateRecord[];
   updatedAt: number;
@@ -92,6 +93,7 @@ function sanitizePublicSignalView(state: SignalState) {
   return {
     offer: state.offer,
     answer: state.answer,
+    peerJoinedAt: state.peerJoinedAt,
     senderCandidates: state.senderCandidates,
     receiverCandidates: state.receiverCandidates,
     updatedAt: state.updatedAt,
@@ -240,8 +242,15 @@ export async function POST(request: NextRequest) {
 
     if (action === 'submit_answer' && answer) {
       state.answer = answer;
+      state.peerJoinedAt = state.peerJoinedAt || Date.now();
       await writeState(cleanId, state);
       return signalResponse({ success: true, message: 'Answer registered' });
+    }
+
+    if (action === 'peer_joined') {
+      state.peerJoinedAt = Date.now();
+      await writeState(cleanId, state);
+      return signalResponse({ success: true, peerJoinedAt: state.peerJoinedAt });
     }
 
     if (action === 'submit_sender_candidate' && candidate && typeof candidate === 'object') {

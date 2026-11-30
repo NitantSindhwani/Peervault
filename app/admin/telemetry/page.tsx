@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ShieldCheck,
   LockKey,
@@ -40,13 +40,14 @@ export default function AdminTelemetryPage() {
   const [totalVolume, setTotalVolume] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [kvPersisted, setKvPersisted] = useState<boolean | null>(null);
 
   // Search & Filter State
   const [searchTerm, setSearchTerm] = useState('');
   const [filterEvent, setFilterEvent] = useState<'all' | 'room_created' | 'transfer_completed'>('all');
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
 
-  const fetchTelemetry = async (key: string) => {
+  const fetchTelemetry = useCallback(async (key: string) => {
     setLoading(true);
     setError('');
     try {
@@ -60,6 +61,7 @@ export default function AdminTelemetryPage() {
       setLogs(data.logs || []);
       setActiveRooms(data.activeRooms || []);
       setTotalVolume(data.totalBytesStreamed || 0);
+      setKvPersisted(typeof data.kvPersisted === 'boolean' ? data.kvPersisted : null);
       setIsAuthenticated(true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Authentication Failed');
@@ -67,20 +69,31 @@ export default function AdminTelemetryPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchTelemetry(adminKey);
+    void fetchTelemetry(adminKey);
   };
 
   useEffect(() => {
     if (!isAuthenticated || !adminKey) return;
     const interval = setInterval(() => {
-      fetchTelemetry(adminKey);
+      void fetchTelemetry(adminKey);
     }, 5000);
     return () => clearInterval(interval);
-  }, [isAuthenticated, adminKey]);
+  }, [isAuthenticated, adminKey, fetchTelemetry]);
+
+  useEffect(() => {
+    if (!selectedLog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedLog(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedLog]);
 
   // Filtered & Searched Logs
   const filteredLogs = useMemo(() => {
@@ -271,13 +284,32 @@ export default function AdminTelemetryPage() {
 
           {/* Active Transfers & Audit Table */}
           <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-3">
               <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
                 <Globe className="w-4 h-4 text-[var(--accent)]" />
                 <span>Real-Time Audit Log Stream ({filteredLogs.length} matching)</span>
               </div>
+              {kvPersisted !== null && (
+                <span
+                  data-testid="telemetry-storage-mode"
+                  className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                    kvPersisted
+                      ? 'bg-[var(--success)]/10 text-[var(--success)] border-[var(--success)]/30'
+                      : 'bg-[var(--bg-inset)] text-[var(--text-secondary)] border-[var(--border-color)]'
+                  }`}
+                >
+                  {kvPersisted ? 'Cloudflare KV Synced' : 'Isolate Memory Ring'}
+                </span>
+              )}
             </div>
 
+            {filteredLogs.length === 0 ? (
+              <div className="py-10 text-center text-xs font-mono text-[var(--text-secondary)]">
+                {logs.length === 0
+                  ? 'No transfer audit events recorded yet.'
+                  : 'No audit log entries match the active search or event filter.'}
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
@@ -326,7 +358,9 @@ export default function AdminTelemetryPage() {
                       </td>
                       <td className="py-3 px-3 text-right">
                         <button
+                          type="button"
                           onClick={() => setSelectedLog(log)}
+                          aria-label={`Inspect log entry ${log.id}`}
                           className="p-1 rounded hover:bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
                         >
                           <Code className="w-4 h-4" />
@@ -337,16 +371,24 @@ export default function AdminTelemetryPage() {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
 
           {/* Deep Inspection Modal */}
           {selectedLog && (
-            <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Inspect log entry ${selectedLog.id}`}
+              className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            >
               <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 max-w-xl w-full space-y-4 font-mono shadow-2xl">
                 <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
                   <span className="text-sm font-bold text-[var(--accent)]">Inspect Log Entry: {selectedLog.id}</span>
                   <button
+                    type="button"
                     onClick={() => setSelectedLog(null)}
+                    aria-label="Close inspector modal"
                     className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <X className="w-5 h-5" />

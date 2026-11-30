@@ -24,41 +24,44 @@ export function BentoGrid() {
           </p>
         </div>
 
-        {/* Asymmetric Architectural Bento Grid — Varied Materials & Visual Density */}
+        {/* Asymmetric Architectural Bento Grid — Hardware Cutaway + Telemetry Spec + Minimal Pillars */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           
           {/* Featured Hardware + Multi-Lane Pipe Cell (7 cols) */}
-          <div className="lg:col-span-7 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] overflow-hidden flex flex-col justify-between">
-            <div className="h-52 sm:h-60 overflow-hidden bg-[var(--bg-inset)] border-b border-[var(--border-color)]">
+          <div className="lg:col-span-7 hardware-deck rounded-xl overflow-hidden flex flex-col justify-between">
+            <div className="relative h-56 sm:h-64 overflow-hidden bg-[var(--bg-inset)] border-b border-[var(--border-color)]">
               <img
                 src="/images/mesh-node.jpg"
                 alt="Machined carbon network appliance with parallel fiber channels"
                 className="w-full h-full object-cover block"
               />
+              <div className="absolute inset-0 bg-gradient-to-t from-[var(--bg-surface)] via-transparent to-transparent pointer-events-none" />
             </div>
-            <div className="p-6 space-y-3">
+            <div className="p-6 sm:p-7 space-y-3">
               <div className="flex items-center justify-between">
                 <Lightning className="w-5 h-5 text-[var(--accent)]" weight="bold" />
-                <span className="font-mono text-xs text-[var(--text-muted)]">12 SCTP CHANNELS</span>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-secondary)]">
+                  4 SCTP LANES · 65,408 B MTU
+                </span>
               </div>
               <h3 className="text-xl font-bold text-[var(--text-primary)] font-display">
                 Parallel Unordered Data Lanes
               </h3>
               <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-                Stripes 64 KB payloads simultaneously across 12 WebRTC channels with selective out-of-order acknowledgment so a single packet stall never throttles your link.
+                Stripes 64 KB payloads simultaneously across parallel WebRTC channels with selective acknowledgment and aggregate queue pacing so mobile and desktop browsers stay saturated without SCTP overflow.
               </p>
             </div>
           </div>
 
           {/* Recessed Spec Readout Cell (5 cols) */}
-          <div className="lg:col-span-5 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] p-6 flex flex-col justify-between space-y-8">
+          <div className="lg:col-span-5 hardware-inset rounded-xl p-6 sm:p-7 flex flex-col justify-between space-y-8">
             <div className="space-y-4">
               <ChartLineUp className="w-5 h-5 text-[var(--accent)]" weight="bold" />
               <h3 className="text-xl font-bold text-[var(--text-primary)] font-display">
                 Dynamic BBR Pacing
               </h3>
               <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-                Measures round-trip latency continuously over control frames and bounds SCTP queue depth so 700 MB videos and 4K footage saturate LAN and WAN bandwidth cleanly.
+                Measures round-trip latency continuously over control frames and bounds SCTP buffer depth so large 4K videos saturate LAN and WAN links cleanly without choking memory.
               </p>
             </div>
 

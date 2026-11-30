@@ -26,6 +26,8 @@ import { WebSocketSignaler } from '@/lib/webrtc/websocket-signaling';
 import { MediaPlayer } from '@/components/MediaPlayer';
 import { ArchiveExplorer } from '@/components/ArchiveExplorer';
 import { QRScannerModal } from '@/components/QRScannerModal';
+import { PeerChatPanel } from '@/components/PeerChatPanel';
+import type { WritableHandleLike } from '@/lib/disk/disk-writer';
 import { formatBytes, sanitizeFilename } from '@/lib/utils/format';
 import Link from 'next/link';
 
@@ -42,6 +44,8 @@ export default function ReceivePage() {
   const [acceptError, setAcceptError] = useState<string | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState(false);
+  const [urlRoomToken, setUrlRoomToken] = useState<string>('');
+  const [offerWaitSlow, setOfferWaitSlow] = useState(false);
 
   const {
     state,
@@ -54,52 +58,69 @@ export default function ReceivePage() {
     securityCode,
     encryptionMode,
     merkleVerified,
+    chatMessages,
+    resumedChunks,
+    peerPresence,
     startReceiver,
     abortTransfer,
     resetTransfer,
+    sendChatMessage,
+    buildDiagnosticsJson,
   } = useTransfer({
     role: 'receiver',
     roomId,
+    roomToken: urlRoomToken,
     passphrase,
   });
 
   const [hasAccepted, setHasAccepted] = useState(false);
 
-  // Check URL offer hash or multi-relay signaling offer on load
+  // Check URL offer hash or multi-relay signaling offer on load, passing ?t= token & peer_joined heartbeat
   useEffect(() => {
     let active = true;
     let signalerRef: WebSocketSignaler | null = null;
+    let waitTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const announcePresence = (cleanRoomId: string, token: string, signaler: WebSocketSignaler | null) => {
+      if (signaler) {
+        signaler.send({ action: 'peer_joined' });
+      }
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['x-room-token'] = token;
+      fetch('/api/signal', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ roomId: cleanRoomId, action: 'peer_joined' }),
+      }).catch(() => {});
+    };
 
     async function checkOffer() {
       if (typeof window === 'undefined') return;
       const cleanRoomId = (roomId || '').split('#')[0];
-
-      // 1. Instant URL hash parse
-      try {
-        const hashPayload = await parseInstantOfferHash(window.location.hash);
-        if (hashPayload) {
-          if (active) {
-            setOfferPayload(hashPayload);
-            if (!hashPayload.passphraseRequired) setIsUnlocked(true);
-            setIsLoadingOffer(false);
-          }
-          return;
-        }
-      } catch (err) {
-        console.warn('[Receive] Failed parsing URL hash:', err);
+      const searchToken = new URLSearchParams(window.location.search).get('t') || '';
+      if (searchToken && active) {
+        setUrlRoomToken(searchToken);
       }
 
-      // 2. Multi-relay Nostr + HTTP API polling fallback
-      let offerReceived = false;
+      waitTimer = setTimeout(() => {
+        if (active) setOfferWaitSlow(true);
+      }, 8000);
 
+      let offerReceived = false;
       const handleOfferFound = (offer: InstantOfferPayload) => {
         if (!active || offerReceived) return;
         offerReceived = true;
+        if (waitTimer) clearTimeout(waitTimer);
+        setOfferWaitSlow(false);
+        const resolvedToken = searchToken || offer.roomToken || '';
+        if (resolvedToken) setUrlRoomToken(resolvedToken);
         setOfferPayload(offer);
         if (!offer.passphraseRequired) setIsUnlocked(true);
         setIsLoadingOffer(false);
+        announcePresence(cleanRoomId, resolvedToken, signalerRef);
       };
 
+      // Connect WebSocketSignaler upfront so peer_joined notifies sender even on hash links
       signalerRef = new WebSocketSignaler(cleanRoomId, (msg: Record<string, unknown>) => {
         if (msg?.action === 'submit_offer' && msg?.offer) {
           handleOfferFound(msg.offer as InstantOfferPayload);
@@ -107,9 +128,27 @@ export default function ReceivePage() {
       });
       signalerRef.connect();
 
+      // 1. Instant URL hash parse
+      try {
+        const hashPayload = await parseInstantOfferHash(window.location.hash);
+        if (hashPayload) {
+          handleOfferFound(hashPayload);
+          return;
+        }
+      } catch (err) {
+        console.warn('[Receive] Failed parsing URL hash:', err);
+      }
+
+      // Notify sender immediately via QR token while fetching full offer metadata
+      announcePresence(cleanRoomId, searchToken, signalerRef);
+
+      // 2. Multi-relay Nostr + Token-Authenticated HTTP API polling fallback
+      const signalHeaders: Record<string, string> = {};
+      if (searchToken) signalHeaders['x-room-token'] = searchToken;
+
       for (let attempt = 0; attempt < 120 && !offerReceived && active; attempt++) {
         try {
-          const res = await fetch(`/api/signal?roomId=${cleanRoomId}`);
+          const res = await fetch(`/api/signal?roomId=${cleanRoomId}`, { headers: signalHeaders });
           if (res.ok) {
             const data = await res.json();
             if (data.offer) {
@@ -118,14 +157,15 @@ export default function ReceivePage() {
             }
           }
         } catch {}
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 400));
       }
     }
 
-    checkOffer();
+    void checkOffer();
 
     return () => {
       active = false;
+      if (waitTimer) clearTimeout(waitTimer);
       if (signalerRef) {
         try { signalerRef.close(); } catch {}
       }
@@ -146,7 +186,7 @@ export default function ReceivePage() {
     type SavePickerFn = (opts: {
       suggestedName: string;
       types: Array<{ description: string; accept: Record<string, string[]> }>;
-    }) => Promise<unknown>;
+    }) => Promise<WritableHandleLike>;
     const picker = typeof window !== 'undefined' ? (window as unknown as { showSaveFilePicker?: SavePickerFn }).showSaveFilePicker : undefined;
     if (typeof picker !== 'function') return undefined;
 
@@ -225,6 +265,19 @@ export default function ReceivePage() {
     const a = document.createElement('a');
     a.href = url;
     a.download = `peervault_delivery_certificate_${roomId}.json`;
+    a.click();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch {}
+    }, 1000);
+  };
+
+  const downloadReceiverDiagnostics = () => {
+    const jsonText = buildDiagnosticsJson();
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `peervault-diagnostics-receiver-${roomId || 'session'}.json`;
     a.click();
     setTimeout(() => {
       try { URL.revokeObjectURL(url); } catch {}
@@ -348,23 +401,28 @@ export default function ReceivePage() {
           </div>
         </div>
       ) : isLoadingOffer && !offerPayload ? (
-        <div className="max-w-md mx-auto bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-8 space-y-4 text-center">
-          <div className="w-12 h-12 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto">
-            <ShieldCheck className="w-6 h-6" weight="bold" />
+        <div className="max-w-lg mx-auto hardware-deck rounded-xl p-8 space-y-5 text-center">
+          <div className="w-12 h-12 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto">
+            <ShieldCheck className="w-6 h-6 animate-pulse" weight="bold" />
           </div>
-          <div className="space-y-1.5">
-            <h2 className="text-base font-bold text-[var(--text-primary)] font-display">
+          <div className="space-y-2">
+            <h2 className="text-lg font-bold text-[var(--text-primary)] font-display">
               Connecting to Transfer Room...
             </h2>
             <p className="text-xs text-[var(--text-secondary)] font-mono">
-              Reading transfer metadata and WebRTC signaling state...
+              Reading encrypted offer metadata over signaling relays and API...
             </p>
+            {offerWaitSlow && (
+              <p className="text-xs text-[var(--warning)] leading-relaxed pt-2">
+                Still waiting on room offer. Keep the sender browser open on the pairing screen or copy the full share link if relays are blocked.
+              </p>
+            )}
           </div>
         </div>
       ) : !isUnlocked && Boolean(offerPayload?.passphraseRequired) ? (
-        <div className="max-w-md mx-auto bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg p-6 sm:p-8 space-y-6">
+        <div className="max-w-md mx-auto hardware-deck rounded-xl p-6 sm:p-8 space-y-6">
           <div className="text-center space-y-3">
-            <div className="w-14 h-14 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)] mx-auto">
+            <div className="w-14 h-14 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)] mx-auto">
               <LockKey className="w-7 h-7" weight="bold" />
             </div>
             <h2 className="text-xl font-bold text-[var(--text-primary)] font-display">Password Protected Stream</h2>
@@ -385,13 +443,13 @@ export default function ReceivePage() {
               placeholder="Enter transfer password"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
 
             <button
               type="button"
               onClick={unlockRoom}
-              className="w-full py-3.5 rounded-md bg-[var(--accent)] text-[#0B0B0D] font-semibold hover:opacity-90 transition-opacity flex items-center justify-center gap-2 cursor-pointer text-sm"
+              className="w-full py-3.5 rounded-lg bg-[var(--accent)] text-[#0B0B0D] font-semibold hover:opacity-90 transition-opacity flex items-center justify-center gap-2 cursor-pointer text-sm shadow-[0_0_24px_rgba(255,84,36,0.22)]"
             >
               <ShieldCheck className="w-5 h-5" weight="fill" />
               <span>Decrypt &amp; Join Stream</span>
@@ -399,14 +457,15 @@ export default function ReceivePage() {
           </div>
         </div>
       ) : !hasAccepted ? (
-        <div className="max-w-xl mx-auto bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg p-6 sm:p-8 space-y-6 animate-fade-in">
+        <div className="max-w-xl mx-auto hardware-deck rounded-xl p-6 sm:p-8 space-y-6 animate-fade-in">
           <div className="flex items-center gap-4 border-b border-[var(--border-color)] pb-5">
-            <div className="w-12 h-12 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)] shrink-0">
+            <div className="w-12 h-12 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)] shrink-0">
               <DownloadSimple className="w-6 h-6" weight="bold" />
             </div>
             <div className="space-y-1 flex-1 min-w-0">
-              <span className="font-mono text-[11px] text-[var(--success)] font-semibold uppercase tracking-wider block">
-                Incoming P2P Transfer Ready
+              <span className="font-mono text-[11px] text-[var(--success)] font-semibold uppercase tracking-wider flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-[var(--success)] animate-pulse" />
+                <span>Sender Paired · Incoming P2P Transfer Ready</span>
               </span>
               <h2 className="text-lg font-bold text-[var(--text-primary)] font-display truncate">
                 {fileName}
@@ -417,7 +476,7 @@ export default function ReceivePage() {
             </div>
           </div>
 
-          <div className="bg-[var(--bg-inset)] rounded-md p-4 border border-[var(--border-color)] space-y-1.5 text-xs text-[var(--text-secondary)]">
+          <div className="hardware-inset rounded-lg p-4 space-y-1.5 text-xs text-[var(--text-secondary)]">
             <div className="flex items-center justify-between gap-2 text-[var(--success)] font-semibold">
               <span className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4" weight="bold" />
@@ -433,7 +492,7 @@ export default function ReceivePage() {
           <button
             type="button"
             onClick={handleAcceptTransfer}
-            className="w-full py-3.5 px-4 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-sm font-semibold hover:opacity-90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-3.5 px-4 rounded-lg bg-[var(--accent)] text-[#0B0B0D] text-sm font-semibold hover:opacity-95 active:scale-[0.99] shadow-[0_0_24px_rgba(255,84,36,0.24)] transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <DownloadSimple className="w-5 h-5" weight="bold" />
             <span>Accept &amp; Receive File {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
@@ -445,7 +504,7 @@ export default function ReceivePage() {
         </div>
       ) : !isCompleted ? (
         <div className="space-y-6">
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="hardware-deck rounded-xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--success)] font-semibold uppercase tracking-wider">
                 <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
@@ -469,10 +528,25 @@ export default function ReceivePage() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {resumedChunks > 0 && (
+                <div className="px-3 py-2 rounded-md bg-[var(--success)]/10 border border-[var(--success)]/30 font-mono text-[11px] text-[var(--success)] font-semibold tabular-nums">
+                  Resumed {resumedChunks} chunks
+                </div>
+              )}
               <div className="px-4 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--accent)] font-semibold tabular-nums">
                 {Math.round(telemetry.progressPercent)}% Received
               </div>
+              <button
+                type="button"
+                onClick={downloadReceiverDiagnostics}
+                data-testid="export-diagnostics-btn"
+                className="px-3 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                title="Export redacted WebRTC diagnostics JSON"
+              >
+                <DownloadSimple className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>Diagnostics</span>
+              </button>
               <button
                 type="button"
                 onClick={abortTransfer}
@@ -485,15 +559,15 @@ export default function ReceivePage() {
           </div>
 
           {state === 'negotiating' || state === 'generating_key' ? (
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-8 text-center space-y-3">
-              <div className="w-11 h-11 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto animate-spin">
+            <div className="hardware-deck rounded-xl p-8 text-center space-y-3">
+              <div className="w-11 h-11 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto animate-spin">
                 <ArrowsClockwise className="w-5 h-5" />
               </div>
               <h3 className="text-base font-bold text-[var(--text-primary)] font-display">
                 Connecting to Sender Device...
               </h3>
               <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-                Handshaking WebRTC direct data channels. Stream beginning shortly.
+                Handshaking WebRTC direct data channels (ICE: <span className="font-mono text-[var(--text-primary)]">{peerPresence.iceState}</span>). Stream beginning shortly.
               </p>
             </div>
           ) : (
@@ -506,11 +580,19 @@ export default function ReceivePage() {
               }}
             />
           )}
+
+          <PeerChatPanel
+            messages={chatMessages}
+            onSendMessage={sendChatMessage}
+            localRole="receiver"
+            encryptionMode={encryptionMode}
+            disabled={state === 'negotiating' || state === 'generating_key'}
+          />
         </div>
       ) : (
         /* Completion & Media Theater View */
         <div className="max-w-3xl mx-auto space-y-6">
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg p-6 sm:p-8 space-y-6">
+          <div className="hardware-deck rounded-xl p-6 sm:p-8 space-y-6">
             
             <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-[var(--border-color)] pb-5">
               <div className="w-12 h-12 rounded-md bg-[var(--success)]/10 text-[var(--success)] flex items-center justify-center border border-[var(--success)]/30 shrink-0">
@@ -666,14 +748,14 @@ export default function ReceivePage() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <button
                 type="button"
                 onClick={downloadCertificate}
                 className="w-full py-3 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--accent)] text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
               >
                 <FileText className="w-4 h-4 text-[var(--accent)]" weight="bold" />
-                <span>Download Delivery Receipt (JSON)</span>
+                <span>Download Receipt (JSON)</span>
               </button>
               <Link
                 href={telemetry.merkleRoot ? `/verify?root=${encodeURIComponent(telemetry.merkleRoot)}` : '/verify'}
@@ -682,7 +764,23 @@ export default function ReceivePage() {
                 <ShieldCheck className="w-4 h-4 text-[var(--success)]" weight="bold" />
                 <span>Audit File on Verifier</span>
               </Link>
+              <button
+                type="button"
+                onClick={downloadReceiverDiagnostics}
+                data-testid="export-diagnostics-btn"
+                className="w-full py-3 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <DownloadSimple className="w-4 h-4 text-[var(--accent)]" />
+                <span>Export Diagnostics</span>
+              </button>
             </div>
+
+            <PeerChatPanel
+              messages={chatMessages}
+              onSendMessage={sendChatMessage}
+              localRole="receiver"
+              encryptionMode={encryptionMode}
+            />
           </div>
         </div>
       )}

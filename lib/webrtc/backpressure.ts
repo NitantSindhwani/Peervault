@@ -13,11 +13,12 @@ export interface WindowMetrics {
 }
 
 export class BackpressureController {
-  private windowSize: number = 2048; // Large window — ACK-based throttling was the #1 speed bottleneck
+  private windowSize: number = 1024;
   private unacknowledged: Set<number> = new Set();
-  private bufferedAmountLowThreshold: number = 2 * 1024 * 1024; // 2MB per channel
-  private maxBufferedAmount: number = 8 * 1024 * 1024;  // 8MB per channel (safe across 12 lanes under Chromium SCTP queue cap)
-  private minBufferedAmount: number = 2 * 1024 * 1024;   // 2MB
+  private bufferedAmountLowThreshold: number = 256 * 1024; // 256KB threshold
+  private maxBufferedAmount: number = 1.25 * 1024 * 1024; // 1.25MB per lane
+  private maxAggregateBufferedAmount: number = 4 * 1024 * 1024; // 4MB global cap across all lanes (< 16MB SCTP ceiling)
+  private minBufferedAmount: number = 256 * 1024;
 
   private isPaused: boolean = false;
   private onPauseStateChange?: (isPaused: boolean) => void;
@@ -40,12 +41,23 @@ export class BackpressureController {
   }
 
   /**
-   * Check whether sender is allowed to transmit next chunk
+   * Check whether sender is allowed to transmit next chunk across per-channel and aggregate caps
    */
-  public canSend(dataChannel: RTCDataChannel): boolean {
+  public canSend(dataChannel: RTCDataChannel, allChannels?: RTCDataChannel[]): boolean {
+    if (dataChannel.readyState !== 'open') return false;
     if (dataChannel.bufferedAmount >= this.maxBufferedAmount) {
       if (!this.isPaused) this.setPaused(true);
       return false;
+    }
+    if (allChannels && allChannels.length > 0) {
+      let aggregateBuffered = 0;
+      for (const ch of allChannels) {
+        if (ch.readyState === 'open') aggregateBuffered += ch.bufferedAmount;
+      }
+      if (aggregateBuffered >= this.maxAggregateBufferedAmount) {
+        if (!this.isPaused) this.setPaused(true);
+        return false;
+      }
     }
     // Application-level window: stop sender from overwhelming slow receiver disk I/O
     if (this.unacknowledged.size >= this.windowSize) {

@@ -173,8 +173,9 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
           return;
         }
 
-        if (cleanText.includes('#offer=') || cleanText.includes('/receive/')) {
-          const [rawPath, ...hashParts] = cleanText.split('#');
+        if (cleanText.includes('#offer=') || cleanText.includes('/receive/') || cleanText.includes('?')) {
+          const [rawWithQuery, ...hashParts] = cleanText.split('#');
+          const [rawPath, ...queryParts] = rawWithQuery.split('?');
           const roomSegment = rawPath.replace(/^\/?receive\//, '').replace(/[^a-zA-Z0-9_-]/g, '');
           if (!roomSegment) {
             const msg = 'Could not extract a valid PeerVault room ID from that link.';
@@ -182,8 +183,9 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
             setErrorMessage(msg);
             return;
           }
+          const querySuffix = queryParts.length > 0 ? `?${queryParts.join('?')}` : '';
           const hashSuffix = hashParts.length > 0 ? `#${hashParts.join('#')}` : '';
-          navigateToDestination(`/receive/${roomSegment}${hashSuffix}`);
+          navigateToDestination(`/receive/${roomSegment}${querySuffix}${hashSuffix}`);
           return;
         }
 

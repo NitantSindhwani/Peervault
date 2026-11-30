@@ -83,9 +83,9 @@ export function createSenderPeerConnection(config?: PeerConnectionConfig): PeerC
   });
   controlChannel.binaryType = 'arraybuffer';
 
-  // Dynamic Hardware-Scaled Parallel DataChannels
-  // ordered: false = max throughput parallel lanes; SCTP handles packet loss retransmissions reliably
-  const numChannels = config?.channelCount || (typeof window !== 'undefined' ? Math.min(8, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2))) : 2);
+  // Parallel unordered DataChannels capped at 4 lanes so aggregate SCTP buffering
+  // never saturates mobile or Chromium 16 MiB process queues during large video sends.
+  const numChannels = config?.channelCount || (typeof window !== 'undefined' ? Math.min(4, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2))) : 2);
   const dataChannels: RTCDataChannel[] = [];
 
   for (let i = 0; i < numChannels; i++) {

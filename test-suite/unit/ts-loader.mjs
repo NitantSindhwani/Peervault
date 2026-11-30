@@ -20,7 +20,7 @@ function tryResolveTsFile(candidatePath) {
   return null;
 }
 
-export async function resolve(specifier, context, nextResolve) {
+export function resolve(specifier, context, nextResolve) {
   if (specifier.startsWith('@/')) {
     const target = path.join(ROOT_DIR, specifier.slice(2));
     const resolved = tryResolveTsFile(target);

@@ -68,7 +68,7 @@ export function PricingSection() {
         <div className="space-y-8 border-t border-[var(--border-color)] pt-12">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="max-w-2xl space-y-2.5">
-              <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--accent)] font-semibold">
+              <div className="font-mono text-[11px] text-[var(--accent)] font-semibold">
                 {billingLive ? 'Editions & Licensing' : 'Early Access · Pro Capabilities Unlocked Free'}
               </div>
               <h3 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)] font-display">
@@ -87,10 +87,10 @@ export function PricingSection() {
               return (
                 <div
                   key={plan.id}
-                  className={`rounded-lg p-6 flex flex-col justify-between space-y-6 border ${
+                  className={`rounded-xl p-6 flex flex-col justify-between space-y-6 border ${
                     isPro
-                      ? 'bg-[var(--bg-surface)] border-[var(--border-strong)] ring-1 ring-[var(--accent)]/30'
-                      : 'bg-[var(--bg-surface)] border-[var(--border-color)]'
+                      ? 'hardware-deck border-[var(--accent)]/60 ring-1 ring-[var(--accent)]/25'
+                      : 'hardware-deck'
                   }`}
                 >
                   <div className="space-y-4">

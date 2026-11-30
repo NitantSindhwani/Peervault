@@ -21,10 +21,12 @@ import {
   LockKey,
   StopCircle,
   FileText,
+  DownloadSimple,
 } from '@phosphor-icons/react';
 import { QRCodeViewer } from '@/components/QRCodeViewer';
 import { TelemetryDashboard } from '@/components/TelemetryDashboard';
 import { FolderTreeViewer } from '@/components/FolderTreeViewer';
+import { PeerChatPanel } from '@/components/PeerChatPanel';
 import { useTransfer } from '@/lib/hooks/useTransfer';
 import { buildDirectoryTree, filterSelectedFiles, getAllDroppedFiles, FileTreeNode } from '@/lib/utils/folder-walker';
 import { archiveFilesToZip } from '@/lib/zip/zip-archiver';
@@ -93,7 +95,23 @@ export default function SendPage() {
   const [rawFiles, setRawFiles] = useState<File[]>([]);
   const [copied, setCopied] = useState(false);
 
-  const { state, errorMsg, roomId, shareUrl, telemetry, securityCode, encryptionMode, startSender, abortTransfer, resetTransfer } = useTransfer({
+  const {
+    state,
+    errorMsg,
+    roomId,
+    shareUrl,
+    telemetry,
+    securityCode,
+    encryptionMode,
+    chatMessages,
+    resumedChunks,
+    peerPresence,
+    startSender,
+    abortTransfer,
+    resetTransfer,
+    sendChatMessage,
+    buildDiagnosticsJson,
+  } = useTransfer({
     role: 'sender',
     file: selectedFile,
     passphrase,
@@ -138,6 +156,19 @@ export default function SendPage() {
 
   const noteBytes = useMemo(() => new TextEncoder().encode(noteBody).byteLength, [noteBody]);
 
+  const downloadSenderDiagnostics = () => {
+    const jsonText = buildDiagnosticsJson();
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `peervault-diagnostics-sender-${roomId || 'session'}.json`;
+    a.click();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch {}
+    }, 1000);
+  };
+
   const handleSendAnotherFile = () => {
     resetTransfer();
     setSelectedFile(null);
@@ -172,11 +203,10 @@ export default function SendPage() {
       setShowZipModal(false);
 
       if (f.size > 0) {
-        const normalizedType = f.type || inferMimeFromFileName(f.name);
-        const readyFile = f.type ? f : new File([f], f.name, { type: normalizedType, lastModified: f.lastModified });
-        setSelectedFile(readyFile);
-        setRawFiles([readyFile]);
-        setResolvedSize(readyFile.size);
+        // Preserve native OS/mobile File handle without copying/wrapping bytes
+        setSelectedFile(f);
+        setRawFiles([f]);
+        setResolvedSize(f.size);
         setIsInspectingFile(false);
       } else {
         // Recover true byte size from OS/mobile/cloud-backed File handles that report size === 0
@@ -453,56 +483,100 @@ export default function SendPage() {
     ? '0 B (Empty)'
     : '0 B';
 
+  const stageStep = !isTransferring ? 1 : state === 'waiting_peer' || state === 'negotiating' ? 2 : 3;
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-10">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-8">
       
-      {/* Page Header */}
-      <div className="space-y-2 border-b border-[var(--border-color)] pb-6">
-        <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--accent)] font-semibold">
-          Direct Transfer Workbench
+      {/* Studio Header + Live Stage Rail */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-[var(--border-color)] pb-6">
+        <div className="space-y-2">
+          <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--accent)] font-semibold">
+            Direct Transfer Workbench
+          </div>
+          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] font-display">
+            Instant Direct P2P Sharing
+          </h1>
+          <p className="text-sm sm:text-base text-[var(--text-secondary)] max-w-[58ch]">
+            Select videos, archives, or folders below. Zero bytes touch intermediate servers.
+          </p>
         </div>
-        <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] font-display">
-          Instant Direct P2P Sharing
-        </h1>
-        <p className="text-sm sm:text-base text-[var(--text-secondary)] max-w-[60ch]">
-          Select videos, archives, or folders below. Zero bytes touch intermediate servers.
-        </p>
+
+        {/* 3-Step Studio Pipeline Readout */}
+        <div className="inline-flex items-center gap-1 p-1.5 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-[11px] self-start lg:self-auto shrink-0">
+          {[
+            { id: 1, label: '01 Stage' },
+            { id: 2, label: '02 Pair' },
+            { id: 3, label: '03 Stream' },
+          ].map((step) => {
+            const active = stageStep === step.id;
+            const passed = stageStep > step.id || state === 'complete';
+            return (
+              <div
+                key={step.id}
+                className={`px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 ${
+                  active
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-strong)] font-semibold'
+                    : passed
+                    ? 'text-[var(--success)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    passed
+                      ? 'bg-[var(--success)]'
+                      : active
+                      ? 'bg-[var(--accent)] animate-pulse'
+                      : 'bg-[var(--border-strong)]'
+                  }`}
+                />
+                <span>{step.label}</span>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {!isTransferring ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
           
-          {/* Left Column: Mode Switcher + Precision Drop Bay / Encrypted Note Editor (7 cols) */}
-          <div className="lg:col-span-7 space-y-5">
-            <div className="inline-flex rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] p-1 gap-1">
-              <button
-                type="button"
-                onClick={() => setWorkbenchMode('files')}
-                className={`px-3.5 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  workbenchMode === 'files'
-                    ? 'bg-[var(--bg-inset)] text-[var(--text-primary)] border border-[var(--border-strong)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <UploadSimple className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
-                <span>Files &amp; Folders</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkbenchMode('note')}
-                className={`px-3.5 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  workbenchMode === 'note'
-                    ? 'bg-[var(--bg-inset)] text-[var(--text-primary)] border border-[var(--border-strong)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
-                <span>Encrypted Note / Code</span>
-              </button>
+          {/* Left Column: Mode Switcher + Tactile Drop Bay / Encrypted Note Editor (7 cols) */}
+          <div className="lg:col-span-7 hardware-deck rounded-xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setWorkbenchMode('files')}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    workbenchMode === 'files'
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <UploadSimple className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
+                  <span>Files &amp; Folders</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkbenchMode('note')}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    workbenchMode === 'note'
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
+                  <span>Encrypted Note / Code</span>
+                </button>
+              </div>
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                Drag · Click · Paste Ctrl+V
+              </span>
             </div>
 
             {workbenchMode === 'note' ? (
-              <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-6 space-y-4">
+              <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-inset)] p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex-1 space-y-1">
                     <label htmlFor="note-filename-input" className="block text-[11px] font-mono text-[var(--text-secondary)] uppercase tracking-wider">
@@ -755,10 +829,13 @@ export default function SendPage() {
           </div>
 
           {/* Right Column: Configuration Console (5 cols) */}
-          <div className="lg:col-span-5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] p-6 space-y-6">
-            <div className="border-b border-[var(--border-color)] pb-4 space-y-1">
-              <h3 className="text-lg font-bold text-[var(--text-primary)] font-display">Security &amp; Room Policy</h3>
-              <p className="text-xs text-[var(--text-secondary)]">Configure local encryption lock and link expiration</p>
+          <div className="lg:col-span-5 hardware-deck rounded-xl p-5 sm:p-6 space-y-5">
+            <div className="border-b border-[var(--border-color)] pb-4 flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-[var(--text-primary)] font-display">Security &amp; Room Policy</h3>
+                <p className="text-xs text-[var(--text-secondary)]">Local encryption lock and room expiration</p>
+              </div>
+              <LockKey className="w-5 h-5 text-[var(--accent)] shrink-0" weight="bold" />
             </div>
 
             {/* Passphrase with show/hide toggle */}
@@ -997,110 +1074,175 @@ export default function SendPage() {
         /* Active Sender Console */
         <div className="space-y-6">
           
-          <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] p-6 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-            
-            <div className="md:col-span-8 space-y-4">
-              <div className="space-y-1.5">
-                <div className="inline-flex items-center gap-2 font-mono text-xs text-[var(--success)] font-semibold">
-                  <CheckCircle className="w-4 h-4" weight="fill" />
-                  <span>Link Ready for Recipient</span>
+          <div className="hardware-deck rounded-xl overflow-hidden">
+            {/* Live Two-Device Link Status Bar */}
+            <div className="px-5 py-3 bg-[var(--bg-inset)] border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3 font-mono text-[11px]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)] font-semibold">
+                  <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
+                  <span>Sender (This Device)</span>
+                </span>
+                <span className={peerPresence.peerDetected ? 'text-[var(--success)]' : 'text-[var(--text-muted)]'}>
+                  ──────
+                </span>
+                <span
+                  data-testid="sender-peer-status"
+                  className={`inline-flex items-center gap-1.5 font-semibold ${
+                    state === 'complete' || state === 'streaming' || state === 'connected'
+                      ? 'text-[var(--success)]'
+                      : peerPresence.peerDetected
+                      ? 'text-[var(--success)]'
+                      : 'text-[var(--warning)]'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      peerPresence.peerDetected || state === 'streaming' || state === 'complete'
+                        ? 'bg-[var(--success)] animate-pulse'
+                        : 'bg-[var(--warning)] animate-pulse'
+                    }`}
+                  />
+                  <span>
+                    {state === 'complete'
+                      ? 'Recipient Verified Delivery'
+                      : state === 'streaming' || state === 'connected'
+                      ? '2 Devices Connected · Direct Tunnel'
+                      : peerPresence.answerReceived
+                      ? `2 Devices Paired · WebRTC ICE ${peerPresence.iceState}`
+                      : peerPresence.peerDetected
+                      ? '2nd Device Online · Awaiting Recipient Accept'
+                      : 'Awaiting 2nd Device (Scan QR or Open Link)'}
+                  </span>
+                </span>
+              </div>
+              <span className="text-[var(--text-muted)] uppercase">
+                {peerPresence.via ? `Via ${peerPresence.via.replace('_', ' ')}` : 'Multi-Relay Active'}
+              </span>
+            </div>
+
+            <div className="p-6 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+              <div className="md:col-span-7 space-y-4">
+                <div className="space-y-1.5">
+                  <div className="inline-flex items-center gap-2 font-mono text-xs text-[var(--success)] font-semibold">
+                    <CheckCircle className="w-4 h-4" weight="fill" />
+                    <span>Link Ready for Recipient</span>
+                  </div>
+                  <h2 className="text-2xl font-bold text-[var(--text-primary)] font-display">
+                    {state === 'waiting_peer'
+                      ? peerPresence.peerDetected
+                        ? 'Recipient Opened Room — Ready on Tap'
+                        : 'Waiting for Recipient'
+                      : state === 'negotiating'
+                      ? 'Connecting to Recipient Device...'
+                      : state === 'connected' || state === 'streaming'
+                      ? `Streaming File to Recipient (${Math.round(telemetry.progressPercent)}%)`
+                      : state === 'complete'
+                      ? 'File Stream Complete'
+                      : `Status: ${state.toUpperCase()}`}
+                  </h2>
+                  {selectedFile && (
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--text-secondary)]">
+                      <span className="text-[var(--text-primary)] font-semibold truncate max-w-[300px]">{selectedFile.name}</span>
+                      <span>·</span>
+                      <span className="text-[var(--accent)] font-semibold tabular-nums">{sizeDisplay}</span>
+                      <span>·</span>
+                      <span className="text-[var(--success)]">{encryptionMode}</span>
+                      {securityCode && (
+                        <>
+                          <span>·</span>
+                          <span className="px-2 py-0.5 rounded bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--text-primary)] font-semibold">
+                            SAS {securityCode}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {scrubbedFields && scrubbedFields.length > 0 && (
+                    <div className="text-[11px] font-mono text-[var(--success)]">
+                      Metadata stripped locally: {scrubbedFields.join(', ')}
+                    </div>
+                  )}
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                    Keep this tab open while streaming. Your file transfers directly from local storage without intermediate upload servers.
+                  </p>
                 </div>
-                <h2 className="text-2xl font-bold text-[var(--text-primary)] font-display">
-                  {state === 'waiting_peer'
-                    ? 'Waiting for Recipient'
-                    : state === 'negotiating'
-                    ? 'Connecting to Recipient Device...'
-                    : state === 'connected' || state === 'streaming'
-                    ? `Streaming File to Recipient (${Math.round(telemetry.progressPercent)}%)`
-                    : state === 'complete'
-                    ? 'File Stream Complete'
-                    : `Status: ${state.toUpperCase()}`}
-                </h2>
-                {selectedFile && (
-                  <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--text-secondary)]">
-                    <span className="text-[var(--text-primary)] font-semibold truncate max-w-[300px]">{selectedFile.name}</span>
-                    <span>·</span>
-                    <span className="text-[var(--accent)] font-semibold tabular-nums">{sizeDisplay}</span>
-                    <span>·</span>
-                    <span className="text-[var(--success)]">{encryptionMode}</span>
-                    {securityCode && (
-                      <>
-                        <span>·</span>
-                        <span className="px-2 py-0.5 rounded bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--text-primary)] font-semibold">
-                          SAS {securityCode}
-                        </span>
-                      </>
-                    )}
+
+                {roomId && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                      <label htmlFor="share-link-url-input" className="sr-only">Share Link</label>
+                      <input
+                        id="share-link-url-input"
+                        name="shareLinkUrl"
+                        type="text"
+                        readOnly
+                        value={getPrimaryShareUrl()}
+                        className="flex-1 px-3.5 py-2.5 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] selection:bg-[var(--accent)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={copyShareUrl}
+                        className="px-4 py-2.5 rounded-lg bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-90 flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                      >
+                        {copied ? <Check className="w-4 h-4" weight="bold" /> : <Copy className="w-4 h-4" weight="bold" />}
+                        <span>{copied ? 'Copied Link' : 'Copy Link'}</span>
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(state === 'waiting_peer' || state === 'negotiating' || state === 'connected' || state === 'streaming') && (
+                        <button
+                          type="button"
+                          onClick={abortTransfer}
+                          className="px-3.5 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-[var(--error)] hover:bg-red-500/20 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                        >
+                          <StopCircle className="w-4 h-4" weight="bold" />
+                          <span>Abort</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={downloadSenderDiagnostics}
+                        data-testid="export-diagnostics-btn"
+                        className="px-3.5 py-2 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                        title="Export redacted WebRTC diagnostics JSON"
+                      >
+                        <DownloadSimple className="w-4 h-4 text-[var(--accent)]" />
+                        <span>Diagnostics</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSendAnotherFile}
+                        className="px-3.5 py-2 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--border-strong)] text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                      >
+                        <ArrowsClockwise className="w-4 h-4 text-[var(--accent)]" />
+                        <span>New Transfer</span>
+                      </button>
+                    </div>
                   </div>
                 )}
-                {scrubbedFields && scrubbedFields.length > 0 && (
-                  <div className="text-[11px] font-mono text-[var(--success)]">
-                    Metadata stripped locally: {scrubbedFields.join(', ')}
+                {resumedChunks > 0 && (
+                  <div className="font-mono text-[11px] text-[var(--success)]">
+                    Auto-Resume Fast Forward: {resumedChunks} chunks skipped from recipient checkpoint
                   </div>
                 )}
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  Keep this tab open while streaming. Your file transfers directly from local storage without intermediate upload servers.
-                </p>
               </div>
 
               {roomId && (
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-                  <label htmlFor="share-link-url-input" className="sr-only">Share Link</label>
-                  <input
-                    id="share-link-url-input"
-                    name="shareLinkUrl"
-                    type="text"
-                    readOnly
-                    value={getPrimaryShareUrl()}
-                    className="flex-1 px-3.5 py-2.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] selection:bg-[var(--accent)]"
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={copyShareUrl}
-                      className="px-4 py-2.5 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-90 flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
-                    >
-                      {copied ? <Check className="w-4 h-4" weight="bold" /> : <Copy className="w-4 h-4" weight="bold" />}
-                      <span>{copied ? 'Copied Link' : 'Copy Link'}</span>
-                    </button>
-                    {(state === 'waiting_peer' || state === 'negotiating' || state === 'connected' || state === 'streaming') && (
-                      <button
-                        type="button"
-                        onClick={abortTransfer}
-                        className="px-3.5 py-2.5 rounded-md bg-red-500/10 border border-red-500/30 text-[var(--error)] hover:bg-red-500/20 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
-                      >
-                        <StopCircle className="w-4 h-4" weight="bold" />
-                        <span>Abort</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSendAnotherFile}
-                      className="px-4 py-2.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--border-strong)] text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
-                    >
-                      <ArrowsClockwise className="w-4 h-4 text-[var(--accent)]" />
-                      <span>New Transfer</span>
-                    </button>
-                  </div>
+                <div className="md:col-span-5 hardware-inset rounded-xl p-5 flex flex-col items-center gap-2">
+                  <QRCodeViewer url={getQrShareUrl()} size={185} />
+                  {lanIp && (
+                    <span className="font-mono text-[10px] text-[var(--text-muted)] text-center">
+                      QR binds LAN {lanIp} for phone scan
+                    </span>
+                  )}
                 </div>
               )}
             </div>
-
-            {roomId && (
-              <div className="md:col-span-4 flex flex-col items-center gap-2 border-t md:border-t-0 md:border-l border-[var(--border-color)] pt-4 md:pt-0 md:pl-6">
-                <QRCodeViewer url={getQrShareUrl()} size={185} />
-                {lanIp && (
-                  <span className="font-mono text-[10px] text-[var(--text-muted)] text-center">
-                    QR binds LAN {lanIp} for phone scan
-                  </span>
-                )}
-              </div>
-            )}
           </div>
 
           {state === 'error' || state === 'aborted' ? (
-            <div className="rounded-lg bg-[var(--bg-surface)] border border-red-500/40 p-8 text-center space-y-4">
-              <div className="w-12 h-12 rounded-md bg-red-500/10 text-[var(--error)] flex items-center justify-center mx-auto border border-red-500/30">
+            <div className="hardware-deck rounded-xl border-red-500/40 p-8 text-center space-y-4">
+              <div className="w-12 h-12 rounded-lg bg-red-500/10 text-[var(--error)] flex items-center justify-center mx-auto border border-red-500/30">
                 <Warning className="w-6 h-6" weight="bold" />
               </div>
               <div className="space-y-1.5">
@@ -1113,7 +1255,7 @@ export default function SendPage() {
                 <button
                   type="button"
                   onClick={handleSendAnotherFile}
-                  className="mt-3 px-4 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer inline-flex items-center gap-1.5"
+                  className="mt-3 px-4 py-2 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer inline-flex items-center gap-1.5"
                 >
                   <ArrowsClockwise className="w-3.5 h-3.5" />
                   <span>{state === 'aborted' ? 'Start New Transfer' : 'Try Again'}</span>
@@ -1121,19 +1263,23 @@ export default function SendPage() {
               </div>
             </div>
           ) : state === 'waiting_peer' ? (
-            <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] p-8 text-center space-y-3">
-              <div className="w-11 h-11 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto">
+            <div className="hardware-deck rounded-xl p-7 text-center space-y-3">
+              <div className="w-11 h-11 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto">
                 <Lightning className="w-5 h-5" weight="fill" />
               </div>
               <h3 className="text-base font-semibold text-[var(--text-primary)] font-display">
-                Waiting for Recipient to Open Link
+                {peerPresence.peerDetected
+                  ? '2nd Device Detected — Waiting for Accept Tap'
+                  : 'Waiting for Recipient to Open Link or Scan QR'}
               </h3>
               <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto leading-relaxed">
-                Keep this browser window open. WebRTC data lanes establish automatically once your recipient clicks Accept.
+                {peerPresence.peerDetected
+                  ? 'Your recipient loaded the room. Direct encrypted streaming starts automatically once they tap Accept & Receive File.'
+                  : 'Keep this window open. As soon as your recipient opens the share link or scans the QR code above, both devices pair automatically.'}
               </p>
             </div>
           ) : state === 'negotiating' ? (
-            <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] p-8 text-center space-y-3">
+            <div className="hardware-deck rounded-xl p-8 text-center space-y-3">
               <div className="w-11 h-11 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto animate-spin">
                 <ArrowsClockwise className="w-5 h-5" />
               </div>
@@ -1147,6 +1293,14 @@ export default function SendPage() {
           ) : (
             <TelemetryDashboard mock={false} liveData={telemetry} />
           )}
+
+          <PeerChatPanel
+            messages={chatMessages}
+            onSendMessage={sendChatMessage}
+            localRole="sender"
+            encryptionMode={encryptionMode}
+            disabled={state === 'waiting_peer' || state === 'negotiating' || state === 'error' || state === 'aborted'}
+          />
 
         </div>
       )}

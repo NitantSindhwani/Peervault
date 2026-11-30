@@ -22,7 +22,7 @@ interface DiskChunkRecord {
   data: ArrayBuffer;
 }
 
-interface WritableHandleLike {
+export interface WritableHandleLike {
   createWritable?: () => Promise<FileSystemWritableFileStream>;
   getFile?: () => Promise<File>;
   name?: string;
@@ -76,6 +76,26 @@ export class DiskWriter {
   private opfsFileHandle: WritableHandleLike | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private dbQueue: Promise<void> = Promise.resolve();
+  private dbPromise: Promise<IDBDatabase> | null = null;
+
+  private getDB(): Promise<IDBDatabase> {
+    if (!this.dbPromise) {
+      this.dbPromise = openDiskDB().catch((err) => {
+        this.dbPromise = null;
+        throw err;
+      });
+    }
+    return this.dbPromise;
+  }
+
+  private async closeDB(): Promise<void> {
+    if (!this.dbPromise) return;
+    try {
+      const db = await this.dbPromise;
+      db.close();
+    } catch {}
+    this.dbPromise = null;
+  }
 
   constructor(fileName: string, fileSize: number, mimeType?: string) {
     this.fileName = sanitizeFilename(fileName);
@@ -262,8 +282,7 @@ export class DiskWriter {
 
     if (this.useDBPaging) {
       try {
-        const db = await openDiskDB();
-        db.close();
+        await this.getDB();
         return true;
       } catch {
         this.useDBPaging = false;
@@ -341,7 +360,7 @@ export class DiskWriter {
 
     this.dbQueue = this.dbQueue.then(async () => {
       try {
-        const db = await openDiskDB();
+        const db = await this.getDB();
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction(STORE_NAME, 'readwrite');
           const store = tx.objectStore(STORE_NAME);
@@ -397,7 +416,7 @@ export class DiskWriter {
 
     if (this.useDBPaging) {
       try {
-        const db = await openDiskDB();
+        const db = await this.getDB();
         const chunkMap = new Map<number, ArrayBuffer>();
 
         await new Promise<void>((resolve, reject) => {
@@ -452,10 +471,13 @@ export class DiskWriter {
 
           const blob = new Blob(assembledBuffers, { type: this.mimeType });
           const downloadUrl = blob.size > 0 ? URL.createObjectURL(blob) : '';
+          await this.closeDB();
           return { downloadUrl, blob, tier: this.tier };
         }
       } catch (err) {
         console.warn('[DiskWriter] IndexedDB assembly fallback to memory chunks:', err);
+      } finally {
+        await this.closeDB();
       }
     }
 
@@ -481,6 +503,7 @@ export class DiskWriter {
     this.pendingWriteBuffer = [];
     this.memoryChunksMap.clear();
     this.writtenChunkSet.clear();
+    await this.closeDB();
     if (this.writableStream) {
       try {
         await this.writableStream.abort();

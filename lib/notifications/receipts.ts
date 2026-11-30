@@ -43,6 +43,22 @@ export function clearFileReceipts(): void {
   } catch {}
 }
 
+/**
+ * Removes a single transfer receipt by ID and returns the remaining list.
+ */
+export function removeFileReceipt(id: string): FileReceipt[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem('peervault_receipts') || '[]';
+    const list: FileReceipt[] = JSON.parse(raw);
+    const updated = list.filter((r) => r.id !== id);
+    localStorage.setItem('peervault_receipts', JSON.stringify(updated));
+    return updated;
+  } catch {
+    return [];
+  }
+}
+
 export function exportReceiptsAuditJson(receipts: FileReceipt[]): string {
   return JSON.stringify(
     {

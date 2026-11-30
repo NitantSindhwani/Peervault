@@ -33,7 +33,7 @@ import { archiveFilesToZip } from '@/lib/zip/zip-archiver';
 import { stripFileMetadata } from '@/lib/crypto/metadata';
 import { checkFeatureAccess } from '@/lib/billing/entitlements';
 import { sfx } from '@/lib/audio/sfx';
-import { formatBytes, formatDuration } from '@/lib/utils/format';
+import { formatBytes, formatDuration, evaluatePassphraseStrength } from '@/lib/utils/format';
 
 function inferMimeFromFileName(name: string): string {
   const ext = name.split('.').pop()?.toLowerCase();
@@ -155,6 +155,27 @@ export default function SendPage() {
   }, [previewUrl]);
 
   const noteBytes = useMemo(() => new TextEncoder().encode(noteBody).byteLength, [noteBody]);
+  const passphraseStrength = useMemo(() => evaluatePassphraseStrength(passphrase), [passphrase]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (state === 'streaming' || state === 'connected') {
+      document.title = `Streaming ${Math.round(telemetry.progressPercent)}% · PeerVault`;
+    } else if (state === 'complete') {
+      document.title = 'Transfer Complete · PeerVault';
+    } else if (state === 'waiting_peer') {
+      document.title = peerPresence.peerDetected
+        ? 'Recipient Paired · PeerVault'
+        : 'Waiting for Recipient · PeerVault';
+    } else if (state === 'negotiating') {
+      document.title = 'Connecting Peer · PeerVault';
+    } else {
+      document.title = 'Send File · PeerVault';
+    }
+    return () => {
+      document.title = 'PeerVault — Zero-Knowledge Direct P2P Transfers';
+    };
+  }, [state, telemetry.progressPercent, peerPresence.peerDetected]);
 
   const downloadSenderDiagnostics = () => {
     const jsonText = buildDiagnosticsJson();
@@ -503,7 +524,7 @@ export default function SendPage() {
         </div>
 
         {/* 3-Step Studio Pipeline Readout */}
-        <div className="inline-flex items-center gap-1 p-1.5 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-[11px] self-start lg:self-auto shrink-0">
+        <div className="inline-flex items-center gap-1 p-1.5 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-[11px] self-start lg:self-auto shrink-0 max-w-full overflow-x-auto">
           {[
             { id: 1, label: '01 Stage' },
             { id: 2, label: '02 Pair' },
@@ -863,6 +884,47 @@ export default function SendPage() {
                   {showPassphrase ? <EyeSlash className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {passphrase.length > 0 && (
+                <div data-testid="passphrase-strength-meter" className="space-y-1.5 pt-1">
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[1, 2, 3, 4].map((bar) => {
+                      const active = passphraseStrength.score >= bar;
+                      const barColor =
+                        passphraseStrength.score >= 4
+                          ? 'bg-[var(--success)]'
+                          : passphraseStrength.score === 3
+                          ? 'bg-[var(--accent)]'
+                          : passphraseStrength.score === 2
+                          ? 'bg-[var(--warning)]'
+                          : 'bg-[var(--error)]';
+                      return (
+                        <span
+                          key={bar}
+                          className={`h-1 rounded-full transition-colors ${active ? barColor : 'bg-[var(--border-color)]'}`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-between font-mono text-[10px]">
+                    <span
+                      className={
+                        passphraseStrength.score >= 4
+                          ? 'text-[var(--success)] font-semibold'
+                          : passphraseStrength.score === 3
+                          ? 'text-[var(--accent)] font-semibold'
+                          : passphraseStrength.score === 2
+                          ? 'text-[var(--warning)] font-semibold'
+                          : 'text-[var(--error)] font-semibold'
+                      }
+                    >
+                      {passphraseStrength.label} Passphrase
+                    </span>
+                    <span className="text-[var(--text-muted)] tabular-nums">
+                      ~{passphraseStrength.entropyBits} bits entropy
+                    </span>
+                  </div>
+                </div>
+              )}
               <p className="text-[11px] text-[var(--text-muted)]">
                 Keys are derived locally via PBKDF2-SHA256 before WebRTC handshake.
               </p>

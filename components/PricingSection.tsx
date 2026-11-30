@@ -32,7 +32,7 @@ export function PricingSection() {
             </p>
           </div>
 
-          <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] overflow-x-auto">
+          <div className="hardware-deck rounded-xl overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[640px]">
               <thead>
                 <tr className="border-b border-[var(--border-color)] bg-[var(--bg-inset)] font-mono text-xs uppercase tracking-wider">

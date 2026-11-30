@@ -22,8 +22,6 @@ export interface PeerChannels {
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.services.mozilla.com:3478' },
 ];
@@ -74,7 +72,7 @@ export function createSenderPeerConnection(config?: PeerConnectionConfig): PeerC
     iceServers: getCachedIceServers(config?.iceServers),
     bundlePolicy: 'max-bundle',
     rtcpMuxPolicy: 'require',
-    iceCandidatePoolSize: 20,
+    iceCandidatePoolSize: 4,
   });
 
   // Channel 0: Control (ordered, reliable)
@@ -121,7 +119,7 @@ export function createReceiverPeerConnection(
     iceServers: getCachedIceServers(config?.iceServers),
     bundlePolicy: 'max-bundle',
     rtcpMuxPolicy: 'require',
-    iceCandidatePoolSize: 20,
+    iceCandidatePoolSize: 4,
   });
 
   const channels: Partial<PeerChannels> = { pc, dataChannels: [] };
@@ -176,6 +174,38 @@ export function createReceiverPeerConnection(
   };
 
   return { pc };
+}
+
+/**
+ * Waits briefly for ICE gathering to embed at least one local candidate (plus a short grace
+ * window for server-reflexive candidates) before serializing an SDP offer/answer.
+ */
+export function waitForInitialIceGathering(pc: RTCPeerConnection, maxWaitMs = 750): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (graceTimer) clearTimeout(graceTimer);
+      clearTimeout(maxTimer);
+      pc.removeEventListener('icegatheringstatechange', onStateChange);
+      pc.removeEventListener('icecandidate', onCandidate);
+      resolve();
+    };
+    const onStateChange = () => {
+      if (pc.iceGatheringState === 'complete') done();
+    };
+    const onCandidate = (ev: RTCPeerConnectionIceEvent) => {
+      if (ev.candidate && !graceTimer) {
+        graceTimer = setTimeout(done, 120);
+      }
+    };
+    const maxTimer = setTimeout(done, maxWaitMs);
+    pc.addEventListener('icegatheringstatechange', onStateChange);
+    pc.addEventListener('icecandidate', onCandidate);
+  });
 }
 
 /**

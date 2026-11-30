@@ -9,6 +9,8 @@ import {
   buildTransferDiagnosticsReport,
 } from '@/lib/webrtc/diagnostics';
 import { BackpressureController } from '@/lib/webrtc/backpressure';
+import { evaluatePassphraseStrength } from '@/lib/utils/format';
+import { removeFileReceipt } from '@/lib/notifications/receipts';
 
 describe('Encrypted Peer Chat & Diagnostics Helper', () => {
   it('sanitizes control characters and enforces max message bounds cleanly', () => {
@@ -114,5 +116,60 @@ describe('Encrypted Peer Chat & Diagnostics Helper', () => {
       makeChannel(1_100_000),
     ];
     assert.equal(bp.canSend(lanesHigh[0], lanesHigh), false);
+  });
+
+  it('scores passphrase entropy progressively across weak, fair, strong, and vault-grade inputs', () => {
+    const empty = evaluatePassphraseStrength('');
+    assert.equal(empty.score, 1);
+    assert.equal(empty.entropyBits, 0);
+
+    const weak = evaluatePassphraseStrength('1234');
+    assert.equal(weak.score, 1);
+    assert.equal(weak.label, 'Weak');
+
+    const fair = evaluatePassphraseStrength('alpha123');
+    assert.equal(fair.score, 2);
+    assert.equal(fair.label, 'Fair');
+
+    const strong = evaluatePassphraseStrength('Tr0ub4dour#');
+    assert.equal(strong.score, 3);
+    assert.equal(strong.label, 'Strong');
+
+    const vault = evaluatePassphraseStrength('Signal-Carbon-Vault#98!');
+    assert.equal(vault.score, 4);
+    assert.equal(vault.label, 'Vault-Grade');
+    assert.ok(vault.entropyBits >= 80);
+  });
+
+  it('removes a single receipt cleanly via removeFileReceipt when storage is available', () => {
+    const store = new Map<string, string>();
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    (globalThis as Record<string, unknown>).window = {};
+    (globalThis as Record<string, unknown>).localStorage = mockStorage;
+
+    try {
+      store.set(
+        'peervault_receipts',
+        JSON.stringify([
+          { id: 'r1', fileName: 'clip.mp4', fileSize: 1024, type: 'sent', merkleRoot: 'aa', timestamp: 1 },
+          { id: 'r2', fileName: 'doc.pdf', fileSize: 512, type: 'received', merkleRoot: 'bb', timestamp: 2 },
+        ])
+      );
+      const remaining = removeFileReceipt('r1');
+      assert.equal(remaining.length, 1);
+      assert.equal(remaining[0].id, 'r2');
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = prevWindow;
+      if (prevStorage === undefined) delete (globalThis as Record<string, unknown>).localStorage;
+      else (globalThis as Record<string, unknown>).localStorage = prevStorage;
+    }
   });
 });

@@ -24,6 +24,7 @@ import { sendTestWebhook } from '@/lib/notifications/webhook';
 import {
   getFileReceipts,
   clearFileReceipts,
+  removeFileReceipt,
   exportReceiptsAuditJson,
   type FileReceipt,
 } from '@/lib/notifications/receipts';
@@ -397,6 +398,15 @@ export default function DashboardPage() {
                         >
                           Verify
                         </Link>
+                        <button
+                          type="button"
+                          onClick={() => setReceipts(removeFileReceipt(rcpt.id))}
+                          aria-label={`Remove receipt ${rcpt.fileName}`}
+                          className="text-[var(--text-muted)] hover:text-[var(--error)] cursor-pointer p-0.5"
+                          title="Remove receipt"
+                        >
+                          <Trash className="w-3 h-3" />
+                        </button>
                       </div>
                     </div>
                     <div className="text-[10px] text-[var(--text-muted)] truncate">

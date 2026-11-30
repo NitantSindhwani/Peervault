@@ -24,15 +24,22 @@ Unlike standard WebRTC wrappers, PeerVault incorporates custom flow control, Web
 
 ---
 
-## ☁️ Cloudflare Setup Guide (Recommended — 100% Free)
+## ☁️ Cloudflare Workers Deployment (OpenNext + Wrangler)
 
-Deploying Hardened PeerVault behind **Cloudflare Free Tier** provides enterprise-grade DDoS and bot protection for **₹0 / $0**:
+PeerVault is pre-configured for **Cloudflare Workers** via `@opennextjs/cloudflare` (`open-next.config.ts` and `wrangler.jsonc`):
 
-### Steps to Enable Cloudflare:
-1. **Add Domain to Cloudflare:** Sign up at [Cloudflare.com](https://cloudflare.com) and point your domain's nameservers to Cloudflare.
-2. **Enable Free SSL/TLS:** Set Encryption mode to **Full (Strict)** under SSL/TLS settings.
-3. **Enable DDoS & Bot Fight Mode:** Under Security -> Bots, enable **Bot Fight Mode** to block automated scrapers.
-4. **Enable Web Application Firewall (WAF):** Under Security -> WAF, turn on free OWASP managed rules to block SQLi and XSS scanners.
+1. **Build & Deploy Commands:**
+   - **Build command:** `npm run build` (runs `opennextjs-cloudflare build` -> builds Next.js standalone + `.open-next/worker.js` & `.open-next/assets`)
+   - **Deploy command:** `npx wrangler deploy` (or `npm run deploy`)
+2. **Optional Multi-Isolate KV Signaling (`SIGNAL_KV`):**
+   - For persistent cross-edge `/api/signal` rooms and `/api/log` telemetry, create a KV namespace (`npx wrangler kv namespace create SIGNAL_KV`) and attach binding `"SIGNAL_KV"` in `wrangler.jsonc` or Cloudflare Dashboard -> Workers -> Bindings.
+   - Without `SIGNAL_KV`, PeerVault runs seamlessly via Nostr relays + in-isolate memory fallback.
+3. **Optional Secrets (`npx wrangler secret put <KEY>`):** `CF_TURN_TOKEN_ID`, `CF_TURN_API_TOKEN`, `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL`, `ADMIN_TELEMETRY_SECRET`.
+
+### Cloudflare Edge Security (Free Tier):
+1. **SSL/TLS:** Set Encryption mode to **Full (Strict)** under SSL/TLS settings.
+2. **DDoS & Bot Fight Mode:** Enable **Bot Fight Mode** under Security -> Bots.
+3. **Web Application Firewall (WAF):** Enable managed rules under Security -> WAF.
 
 ---
 
@@ -90,11 +97,15 @@ Open `http://localhost:3000` in your browser.
 ## 🧪 Testing
 
 ```bash
-# Run production build compilation check
+# Run unit tests & TypeScript typecheck
+npm run test:unit
+npx tsc --noEmit
+
+# Build Next.js + OpenNext Cloudflare Worker bundle
 npm run build
 
-# Run Playwright E2E & visual regression tests
-npx playwright test
+# Run Playwright E2E suite (Chromium)
+npm run test:e2e -- --project=chromium
 ```
 
 ---

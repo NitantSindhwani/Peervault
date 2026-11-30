@@ -14,6 +14,7 @@ import {
   createSenderPeerConnection,
   createReceiverPeerConnection,
   prefetchRuntimeIceServers,
+  waitForInitialIceGathering,
   PeerChannels,
 } from '@/lib/webrtc/peer-connection';
 import { BBRPacer } from '@/lib/webrtc/bbr-pacer';
@@ -143,6 +144,10 @@ export function useTransfer({
   maxDownloads = 1,
 }: UseTransferOptions) {
   const [state, setState] = useState<TransferState>('idle');
+  const transferStateRef = useRef<TransferState>('idle');
+  useEffect(() => {
+    transferStateRef.current = state;
+  }, [state]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [roomId, setRoomId] = useState<string | null>(initialRoomId || null);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -381,15 +386,35 @@ export function useTransfer({
     };
   }, [state, acquireWakeLock, releaseWakeLock]);
 
-  // Initialize WorkerPool, KeepAlive, and pre-warm ICE server list
+  // Initialize WorkerPool, KeepAlive, pre-warm ICE server list, and clean up incomplete OPFS handles on unload/unmount
   useEffect(() => {
     workerPoolRef.current = new WorkerPool(3);
     workerPoolRef.current.init();
     keepAliveRef.current = new KeepAliveManager();
     void prefetchRuntimeIceServers();
 
+    const cleanupIncompleteStorage = () => {
+      if (transferStateRef.current !== 'complete' && diskWriterRef.current) {
+        try {
+          void diskWriterRef.current.abort();
+        } catch {}
+        diskWriterRef.current = null;
+      }
+    };
+
+    const handlePageHide = () => {
+      cleanupIncompleteStorage();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide);
+    }
+
     return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
       releaseWakeLock();
+      cleanupIncompleteStorage();
       if (receivedBlobUrlRef.current) {
         try { URL.revokeObjectURL(receivedBlobUrlRef.current); } catch {}
         receivedBlobUrlRef.current = null;
@@ -476,6 +501,10 @@ export function useTransfer({
       try { wsSignalerRef.current.close(); } catch {}
       wsSignalerRef.current = null;
     }
+    if (transferStateRef.current !== 'complete' && diskWriterRef.current) {
+      try { void diskWriterRef.current.abort(); } catch {}
+      diskWriterRef.current = null;
+    }
 
     setRoomId(null);
     setShareUrl(null);
@@ -499,12 +528,17 @@ export function useTransfer({
 
   const abortTransfer = useCallback(() => {
     abortedRef.current = true;
-    try {
-      const ch = peerChannelsRef.current?.controlChannel;
-      if (ch && ch.readyState === 'open') {
-        ch.send(JSON.stringify({ type: 'transfer_aborted' }));
-      }
-    } catch {}
+    for (const ch of [peerChannelsRef.current?.controlChannel, receiverControlChannelRef.current]) {
+      try {
+        if (ch && ch.readyState === 'open') {
+          ch.send(JSON.stringify({ type: 'transfer_aborted' }));
+        }
+      } catch {}
+    }
+    if (diskWriterRef.current) {
+      try { void diskWriterRef.current.abort(); } catch {}
+      diskWriterRef.current = null;
+    }
     if (telemetryIntervalRef.current) {
       clearInterval(telemetryIntervalRef.current);
       telemetryIntervalRef.current = null;
@@ -687,6 +721,7 @@ export function useTransfer({
       };
 
       const pendingReceiverCandidates: RTCIceCandidateInit[] = [];
+      const currentOfferPayloadRef: { value: Record<string, unknown> | null } = { value: null };
 
       const processReceiverCandidate = async (cand: RTCIceCandidateInit) => {
         if (channels.pc.remoteDescription) {
@@ -699,77 +734,8 @@ export function useTransfer({
         }
       };
 
-
-      channels.pc.onconnectionstatechange = () => {
-        addLog('CHANNEL', `Sender connection state: ${channels.pc.connectionState}`);
-        if (channels.pc.connectionState === 'connected') {
-          checkChannelsReady();
-        } else if (channels.pc.connectionState === 'failed') {
-          addLog('ERROR', 'Sender WebRTC connection failed. Triggering ICE restart...');
-          try {
-            channels.pc.restartIce();
-            channels.pc.createOffer().then(async (offer) => {
-              await channels.pc.setLocalDescription(offer);
-              sendSignalMessage(generatedRoomId, {
-                action: 'submit_offer',
-                offer: { ...offerPayload, sdp: JSON.stringify(channels.pc.localDescription) },
-              });
-            }).catch(() => {});
-          } catch {}
-        }
-      };
-
-      channels.pc.onicecandidate = async (event) => {
-        if (event.candidate) {
-          addLog('ICE', `Sender gathered ICE candidate: ${event.candidate.type} ${event.candidate.protocol} ${event.candidate.address || ''}`);
-          sendSignalMessage(generatedRoomId, {
-            action: 'submit_sender_candidate',
-            candidate: event.candidate.toJSON(),
-          });
-        }
-      };
-
-      const offer = await channels.pc.createOffer();
-      await channels.pc.setLocalDescription(offer);
-
-      await new Promise<void>((r) => {
-        if (channels.pc.iceGatheringState === 'complete') return r();
-        const onIce = () => {
-          if (channels.pc.iceGatheringState === 'complete') r();
-        };
-        channels.pc.addEventListener('icegatheringstatechange', onIce);
-        setTimeout(r, 400);
-      });
-
-      const finalOffer = channels.pc.localDescription || offer;
-
-      const offerPayload = {
-        fileName: fileToStream.name,
-        fileSize: fileToStream.size,
-        mimeType: fileToStream.type || undefined,
-        pubKeyHex,
-        kyberPubKeyHex,
-        roomToken: roomTokenRef.current || undefined,
-        sdp: JSON.stringify(finalOffer),
-        passphraseRequired: Boolean(passphraseRef.current),
-        ttlHours,
-        maxDownloads,
-        timestamp: Date.now(),
-      };
-
-      // Embed the compressed SDP offer directly into the URL hash so the receiver
-      // can get it entirely client-side — zero dependency on a shared server cache.
-      // This is the ONLY reliable method for cross-device signaling on serverless
-      // deployments where each HTTP request may hit a different process instance.
-      const offerHash = await createInstantOfferHash(offerPayload);
-      const tokenQuery = roomTokenRef.current ? `?t=${encodeURIComponent(roomTokenRef.current)}` : '';
-      const generatedShareUrl = typeof window !== 'undefined'
-        ? `${window.location.origin}/receive/${generatedRoomId}${tokenQuery}#offer=${offerHash}`
-        : `/receive/${generatedRoomId}${tokenQuery}#offer=${offerHash}`;
-
-      // Initialise the sender WebSocketSignaler NOW (before sendSignalMessage is
-      // called) so the relay broadcast goes out and so the sender can receive the
-      // receiver's SDP answer over WebSocket when HTTP-polling hits a cold instance.
+      // Attach WebSocketSignaler before ICE gathering starts so early host/srflx candidates
+      // broadcast immediately over BroadcastChannel and Nostr relays without racing submit_offer.
       const senderSignaler = new WebSocketSignaler(generatedRoomId, async (msg) => {
         if (msg.action === 'peer_joined') {
           setPeerPresence((prev) => ({
@@ -797,7 +763,6 @@ export function useTransfer({
               await channels.pc.setRemoteDescription(new RTCSessionDescription(ansObj));
               addLog('SIGNAL', 'Received SDP Answer via WebSocket relay — connection live!');
               setState('negotiating');
-              // Flush any ICE candidates that arrived before the answer
               for (const cand of pendingReceiverCandidates) {
                 try { await channels.pc.addIceCandidate(new RTCIceCandidate(cand)); } catch {}
               }
@@ -813,6 +778,64 @@ export function useTransfer({
       });
       senderSignaler.connect();
       wsSignalerRef.current = senderSignaler;
+
+      channels.pc.onconnectionstatechange = () => {
+        addLog('CHANNEL', `Sender connection state: ${channels.pc.connectionState}`);
+        if (channels.pc.connectionState === 'connected') {
+          checkChannelsReady();
+        } else if (channels.pc.connectionState === 'failed') {
+          addLog('ERROR', 'Sender WebRTC connection failed. Triggering ICE restart...');
+          try {
+            channels.pc.restartIce();
+            channels.pc.createOffer().then(async (offer) => {
+              await channels.pc.setLocalDescription(offer);
+              sendSignalMessage(generatedRoomId, {
+                action: 'submit_offer',
+                offer: { ...(currentOfferPayloadRef.value || {}), sdp: JSON.stringify(channels.pc.localDescription) },
+              });
+            }).catch(() => {});
+          } catch {}
+        }
+      };
+
+      channels.pc.onicecandidate = async (event) => {
+        if (event.candidate) {
+          addLog('ICE', `Sender gathered ICE candidate: ${event.candidate.type} ${event.candidate.protocol} ${event.candidate.address || ''}`);
+          sendSignalMessage(generatedRoomId, {
+            action: 'submit_sender_candidate',
+            candidate: event.candidate.toJSON(),
+          });
+        }
+      };
+
+      const offer = await channels.pc.createOffer();
+      await channels.pc.setLocalDescription(offer);
+      await waitForInitialIceGathering(channels.pc);
+
+      const finalOffer = channels.pc.localDescription || offer;
+
+      const offerPayload = {
+        fileName: fileToStream.name,
+        fileSize: fileToStream.size,
+        mimeType: fileToStream.type || undefined,
+        pubKeyHex,
+        kyberPubKeyHex,
+        roomToken: roomTokenRef.current || undefined,
+        sdp: JSON.stringify(finalOffer),
+        passphraseRequired: Boolean(passphraseRef.current),
+        ttlHours,
+        maxDownloads,
+        timestamp: Date.now(),
+      };
+      currentOfferPayloadRef.value = offerPayload;
+
+      // Embed the compressed SDP offer directly into the URL hash so the receiver
+      // can get it entirely client-side — zero dependency on a shared server cache.
+      const offerHash = await createInstantOfferHash(offerPayload);
+      const tokenQuery = roomTokenRef.current ? `?t=${encodeURIComponent(roomTokenRef.current)}` : '';
+      const generatedShareUrl = typeof window !== 'undefined'
+        ? `${window.location.origin}/receive/${generatedRoomId}${tokenQuery}#offer=${offerHash}`
+        : `/receive/${generatedRoomId}${tokenQuery}#offer=${offerHash}`;
 
       setRoomId(generatedRoomId);
       setShareUrl(generatedShareUrl);
@@ -1895,15 +1918,7 @@ export function useTransfer({
         pendingSenderCandidates.length = 0;
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
-
-        await new Promise<void>((r) => {
-          if (pc.iceGatheringState === 'complete') return r();
-          const onIce = () => {
-            if (pc.iceGatheringState === 'complete') r();
-          };
-          pc.addEventListener('icegatheringstatechange', onIce);
-          setTimeout(r, 400);
-        });
+        await waitForInitialIceGathering(pc);
 
         const finalAnswer = pc.localDescription || answer;
 

@@ -61,3 +61,7 @@ yarn-error.log*
 /brag-output
 *.json
 scratch/
+
+# Cloudflare / OpenNext build output
+.open-next/
+.wrangler/

@@ -128,7 +128,7 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
   }, [mock, liveData]);
 
   return (
-    <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] p-6 space-y-5 shadow-md">
+    <div className="hardware-deck rounded-xl p-6 space-y-5">
       
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-color)] pb-4">
@@ -164,7 +164,7 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
 
       {/* Key Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-2">
+        <div className="hardware-inset p-4 rounded-lg space-y-2">
           <span className="text-[11px] font-mono text-[var(--text-muted)] uppercase tracking-wider block">
             Throughput
           </span>
@@ -180,7 +180,7 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
           <SpeedGraph data={speedHistory} height={30} />
         </div>
 
-        <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-1">
+        <div className="hardware-inset p-4 rounded-lg space-y-1">
           <span className="text-[11px] font-mono text-[var(--text-muted)] uppercase tracking-wider block">
             Round Trip Time
           </span>
@@ -193,7 +193,7 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
           <p className="text-[11px] text-[var(--text-muted)] pt-3">Control channel RTT</p>
         </div>
 
-        <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-1">
+        <div className="hardware-inset p-4 rounded-lg space-y-1">
           <span className="text-[11px] font-mono text-[var(--text-muted)] uppercase tracking-wider block">
             JS Heap Memory
           </span>
@@ -208,7 +208,7 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
       </div>
 
       {/* Merkle Integrity Progress */}
-      <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-3 font-mono text-xs">
+      <div className="hardware-inset p-4 rounded-lg space-y-3 font-mono text-xs">
         <div className="flex justify-between items-center">
           <span className="text-[var(--text-primary)] font-semibold flex items-center gap-2">
             <GitFork className="w-4 h-4 text-[var(--accent)]" weight="bold" />

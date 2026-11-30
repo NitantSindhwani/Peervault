@@ -86,7 +86,7 @@ export function BentoGrid() {
           </div>
 
           {/* Bottom Row: 4 Complementary Technical Pillars (3 cols each cleanly divided) */}
-          <div className="lg:col-span-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[var(--border-color)] rounded-lg bg-[var(--bg-surface)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-color)]">
+          <div className="lg:col-span-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 hardware-deck rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-color)]">
             
             <div className="p-6 space-y-3">
               <Cpu className="w-5 h-5 text-[var(--accent)]" weight="bold" />

@@ -59,7 +59,16 @@ export function Footer() {
         </div>
 
         <div className="pt-8 border-t border-[var(--border-color)] flex flex-col sm:flex-row items-center justify-between text-xs font-mono text-[var(--text-muted)] gap-4">
-          <span>© 2026 PeerVault. Direct P2P Binary Transfer Platform.</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span>© 2026 PeerVault. Direct P2P Binary Transfer Platform.</span>
+            <Link
+              href="/#architecture"
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] hover:border-[var(--accent)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" />
+              <span>Built on WebRTC + Nostr</span>
+            </Link>
+          </div>
           <div className="flex items-center gap-5">
             <Link href="/privacy" className="hover:text-[var(--text-primary)] transition-colors">
               Privacy Policy

@@ -314,6 +314,22 @@ export default function ReceivePage() {
   const isCompleted = state === 'complete';
 
   useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (state === 'streaming' || state === 'connected' || state === 'verifying') {
+      document.title = `Receiving ${Math.round(telemetry.progressPercent)}% · PeerVault`;
+    } else if (state === 'complete') {
+      document.title = `${fileName} · Complete · PeerVault`;
+    } else if (state === 'negotiating' || state === 'generating_key') {
+      document.title = 'Pairing Sender · PeerVault';
+    } else {
+      document.title = 'Receive File · PeerVault';
+    }
+    return () => {
+      document.title = 'PeerVault — Zero-Knowledge Direct P2P Transfers';
+    };
+  }, [state, telemetry.progressPercent, fileName]);
+
+  useEffect(() => {
     if (!isCompleted || !isText || !receivedBlobUrl || fileSizeBytes > 5 * 1024 * 1024) {
       queueMicrotask(() => setTextPreview(null));
       return;
@@ -443,6 +459,12 @@ export default function ReceivePage() {
               placeholder="Enter transfer password"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && passphrase) {
+                  e.preventDefault();
+                  void unlockRoom();
+                }
+              }}
               className="w-full px-3.5 py-2.5 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
 
@@ -534,8 +556,30 @@ export default function ReceivePage() {
                   Resumed {resumedChunks} chunks
                 </div>
               )}
-              <div className="px-4 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--accent)] font-semibold tabular-nums">
-                {Math.round(telemetry.progressPercent)}% Received
+              <div className="px-3.5 py-1.5 rounded-lg hardware-inset font-mono text-xs text-[var(--accent)] font-semibold tabular-nums flex items-center gap-2.5">
+                <svg className="w-7 h-7 -rotate-90 shrink-0" viewBox="0 0 32 32" aria-hidden="true">
+                  <circle
+                    cx="16"
+                    cy="16"
+                    r="12"
+                    fill="none"
+                    stroke="var(--border-color)"
+                    strokeWidth="3"
+                  />
+                  <circle
+                    cx="16"
+                    cy="16"
+                    r="12"
+                    fill="none"
+                    stroke="var(--accent)"
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    strokeDasharray={75.4}
+                    strokeDashoffset={75.4 * (1 - Math.min(100, Math.max(0, telemetry.progressPercent)) / 100)}
+                    className="transition-all duration-200"
+                  />
+                </svg>
+                <span>{Math.round(telemetry.progressPercent)}% Received</span>
               </div>
               <button
                 type="button"

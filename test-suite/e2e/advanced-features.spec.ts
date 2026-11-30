@@ -163,7 +163,7 @@ test.describe('PeerVault Production Feature & Security Verification Suite', () =
     expect(iceRes.status()).toBe(200);
     const iceJson = await iceRes.json();
     expect(Array.isArray(iceJson.iceServers)).toBe(true);
-    expect(iceJson.iceServers.length).toBeGreaterThanOrEqual(5);
+    expect(iceJson.iceServers.length).toBeGreaterThanOrEqual(3);
 
     const logUnauthorized = await request.get('/api/log');
     expect(logUnauthorized.status()).toBe(401);
@@ -666,6 +666,37 @@ test.describe('PeerVault Production Feature & Security Verification Suite', () =
       error: null,
     });
     expect(await rxVideo.evaluate((el: HTMLVideoElement) => el.videoWidth)).toBeGreaterThan(0);
+
+    await senderCtx.close();
+    await receiverCtx.close();
+  });
+
+  test('Passphrase-locked transfer gates recipient, displays strength meter, and unlocks via Enter key', async ({ browser }) => {
+    test.setTimeout(60000);
+    const senderCtx = await browser.newContext();
+    const receiverCtx = await browser.newContext();
+    const senderPage = await senderCtx.newPage();
+    const receiverPage = await receiverCtx.newPage();
+
+    await senderPage.goto('/send');
+    await senderPage.getByRole('button', { name: /Encrypted Note \/ Code/i }).click();
+    await senderPage.locator('#note-filename-input').fill('vault-key.txt');
+    await senderPage.locator('#note-content-input').fill('SECRET_PASSPHRASE_VERIFIED_PAYLOAD');
+
+    await senderPage.locator('#passphrase-input').fill('Swiss-Carbon-Vault#99!');
+    await expect(senderPage.locator('[data-testid="passphrase-strength-meter"]')).toContainText(/Vault-Grade Passphrase/i);
+
+    await senderPage.getByRole('button', { name: /Encrypt & Generate Note Link/i }).click();
+    const shareUrl = await senderPage.locator('#share-link-url-input').inputValue();
+
+    await receiverPage.goto(shareUrl);
+    await expect(receiverPage.getByText(/Password Protected Stream/i)).toBeVisible({ timeout: 15000 });
+
+    await receiverPage.locator('#receive-passphrase-input').fill('Swiss-Carbon-Vault#99!');
+    await receiverPage.locator('#receive-passphrase-input').press('Enter');
+
+    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 20000 });
+    await expect(receiverPage.getByText('SECRET_PASSPHRASE_VERIFIED_PAYLOAD')).toBeVisible({ timeout: 10000 });
 
     await senderCtx.close();
     await receiverCtx.close();

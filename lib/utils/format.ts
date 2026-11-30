@@ -71,3 +71,41 @@ export function sanitizeFilename(rawName: string | null | undefined, fallback = 
   }
   return segmentsCleared.slice(0, 240);
 }
+
+export interface PassphraseStrengthResult {
+  score: 1 | 2 | 3 | 4;
+  label: 'Weak' | 'Fair' | 'Strong' | 'Vault-Grade';
+  entropyBits: number;
+}
+
+/**
+ * Estimates password entropy bits from alphabet diversity and length so users can
+ * gauge brute-force resistance locally before PBKDF2-SHA256 derivation.
+ */
+export function evaluatePassphraseStrength(passphrase: string): PassphraseStrengthResult {
+  if (!passphrase) {
+    return { score: 1, label: 'Weak', entropyBits: 0 };
+  }
+
+  let poolSize = 0;
+  if (/[a-z]/.test(passphrase)) poolSize += 26;
+  if (/[A-Z]/.test(passphrase)) poolSize += 26;
+  if (/[0-9]/.test(passphrase)) poolSize += 10;
+  if (/[^a-zA-Z0-9\s]/.test(passphrase)) poolSize += 32;
+  if (/\s/.test(passphrase)) poolSize += 1;
+
+  const uniqueRatio = Math.min(1, new Set(passphrase).size / Math.max(1, passphrase.length));
+  const rawBits = passphrase.length * Math.log2(Math.max(2, poolSize)) * (0.65 + 0.35 * uniqueRatio);
+  const entropyBits = Math.round(rawBits);
+
+  if (entropyBits >= 80 && passphrase.length >= 12) {
+    return { score: 4, label: 'Vault-Grade', entropyBits };
+  }
+  if (entropyBits >= 56 && passphrase.length >= 8) {
+    return { score: 3, label: 'Strong', entropyBits };
+  }
+  if (entropyBits >= 36 && passphrase.length >= 6) {
+    return { score: 2, label: 'Fair', entropyBits };
+  }
+  return { score: 1, label: 'Weak', entropyBits };
+}

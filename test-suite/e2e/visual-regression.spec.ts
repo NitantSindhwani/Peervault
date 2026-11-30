@@ -76,6 +76,35 @@ test.describe('Hardened PeerVault Visual Regression & UI Suite', () => {
       await expect(page.locator('h1')).toBeVisible();
       await page.goto(`${BASE_URL}/terms`);
       await expect(page.locator('h1')).toBeVisible();
+
+      await page.route('**/api/signal*', async (route) => {
+        if (route.request().method() === 'GET') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              offer: {
+                roomId: `pw_vis_${vp.width}`,
+                fileName: 'studio_master_4k.mp4',
+                fileSize: 48_000_000,
+                mimeType: 'video/mp4',
+                passphraseRequired: false,
+                kyberPubKeyHex: 'ab'.repeat(32),
+              },
+              senderCandidates: [],
+              receiverCandidates: [],
+            }),
+          });
+        } else {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: '{"success":true}' });
+        }
+      });
+      await page.goto(`${BASE_URL}/receive/pw_vis_${vp.width}?t=mocktoken`);
+      await expect(page.getByRole('button', { name: /Accept & Receive File/i })).toBeVisible({ timeout: 10000 });
+      if (vp.width === 1920 || vp.width === 375) {
+        await page.screenshot({ path: `test-results/receive-accept-${vp.width}x${vp.height}.png` });
+      }
+      await page.unroute('**/api/signal*');
     });
   }
 });

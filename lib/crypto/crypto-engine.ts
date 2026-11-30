@@ -189,6 +189,62 @@ export function bufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+export function hexToArrayBuffer(hex: string): ArrayBuffer {
+  const clean = hex.trim();
+  const bytes = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(clean.substring(i * 2, i * 2 + 2), 16);
+  }
+  return bytes.buffer as ArrayBuffer;
+}
+
+export function arrayBufferToHex(buffer: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function deriveSharedEcdhBits(
+  privateKey: CryptoKey,
+  peerPublicKey: CryptoKey
+): Promise<ArrayBuffer> {
+  return await window.crypto.subtle.deriveBits(
+    {
+      name: 'ECDH',
+      public: peerPublicKey,
+    },
+    privateKey,
+    256
+  );
+}
+
+/**
+ * Derive a short 6-character Safety Authentication String (SAS) from shared secret
+ * and room ID so sender and recipient can confirm zero-MITM visually.
+ */
+export async function deriveVerificationSAS(
+  roomId: string,
+  sharedSecretBits: ArrayBuffer | Uint8Array
+): Promise<string | null> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle) return null;
+  try {
+    const roomBytes = new TextEncoder().encode(`peervault-sas-v1:${roomId}`);
+    const secretBytes = sharedSecretBits instanceof Uint8Array
+      ? sharedSecretBits
+      : new Uint8Array(sharedSecretBits);
+    const input = new Uint8Array(roomBytes.byteLength + secretBytes.byteLength);
+    input.set(roomBytes, 0);
+    input.set(secretBytes, roomBytes.byteLength);
+    const digest = new Uint8Array(await window.crypto.subtle.digest('SHA-256', input));
+    const hex = Array.from(digest.slice(0, 3))
+      .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+      .join('');
+    return `${hex.slice(0, 4)}-${hex.slice(4, 6)}`;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Base64 to ArrayBuffer utility
  */

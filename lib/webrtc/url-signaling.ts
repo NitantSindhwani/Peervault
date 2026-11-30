@@ -11,7 +11,9 @@
 export interface InstantOfferPayload {
   fileName: string;
   fileSize: number;
+  mimeType?: string;
   pubKeyHex: string;
+  kyberPubKeyHex?: string;
   sdp: string;
   passphraseRequired?: boolean;
   ttlHours?: number;

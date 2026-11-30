@@ -114,23 +114,24 @@ export function FolderTreeViewer({ nodes, onSelectionChange }: FolderTreeViewerP
   }, [treeData, searchQuery, activeCategory]);
 
   return (
-    <div className="bg-[var(--bg-main)] border border-[var(--border-color)] rounded-xl p-4 space-y-3 font-mono text-xs shadow-inner">
+    <div className="bg-[var(--bg-inset)] border border-[var(--border-color)] rounded-lg p-4 space-y-3 font-mono text-xs">
       
       {/* Search & Quick Controls Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 border-b border-[var(--border-color)] pb-3">
         
         {/* Search Input */}
         <div className="relative flex-1">
-          <MagnifyingGlass className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+          <MagnifyingGlass className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             type="text"
-            placeholder="Search files in tree..."
+            placeholder="Filter files in folder..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+            className="w-full pl-8 pr-7 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
           />
           {searchQuery && (
             <button
+              type="button"
               onClick={() => setSearchQuery('')}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             >
@@ -142,14 +143,16 @@ export function FolderTreeViewer({ nodes, onSelectionChange }: FolderTreeViewerP
         {/* Quick Batch Select Buttons */}
         <div className="flex items-center gap-2 text-[11px]">
           <button
+            type="button"
             onClick={() => handleSelectAll(true)}
-            className="px-2.5 py-1 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer transition-colors"
+            className="px-2.5 py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer transition-colors"
           >
             Select All
           </button>
           <button
+            type="button"
             onClick={() => handleSelectAll(false)}
-            className="px-2.5 py-1 rounded bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            className="px-2.5 py-1 rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
           >
             Deselect All
           </button>
@@ -161,14 +164,15 @@ export function FolderTreeViewer({ nodes, onSelectionChange }: FolderTreeViewerP
         <Funnel className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 mr-1" />
         {(['all', 'images', 'videos', 'docs', 'code'] as FileCategory[]).map((cat) => (
           <button
+            type="button"
             key={cat}
             onClick={() => {
               sfx.playToggle();
               setActiveCategory(cat);
             }}
-            className={`px-2.5 py-1 rounded-full capitalize font-semibold cursor-pointer transition-all shrink-0 ${
+            className={`px-2.5 py-1 rounded-md capitalize font-semibold cursor-pointer transition-all shrink-0 ${
               activeCategory === cat
-                ? 'bg-[var(--accent)] text-[var(--bg-main)] font-bold'
+                ? 'bg-[var(--accent)] text-[#0B0B0D]'
                 : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-color)]'
             }`}
           >
@@ -222,7 +226,7 @@ function TreeNodeItem({ node, onToggle }: { node: FileTreeNode; onToggle: (id: s
         </button>
 
         {node.type === 'directory' ? (
-          <Folder className="w-4 h-4 text-amber-400 shrink-0" weight="fill" />
+          <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" weight="fill" />
         ) : (
           <FileText className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
         )}

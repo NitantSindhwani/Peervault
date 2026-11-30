@@ -103,12 +103,16 @@ export async function getAllDroppedFiles(dataTransfer: DataTransfer): Promise<Fi
         await new Promise<void>((resolve) => {
           entry.file(
             (f: File) => {
-              const relPath = path ? `${path}/${f.name}` : f.name;
-              Object.defineProperty(f, 'webkitRelativePath', {
-                value: relPath,
-                writable: true,
-                configurable: true,
-              });
+              if (path) {
+                const relPath = `${path}/${f.name}`;
+                try {
+                  Object.defineProperty(f, 'webkitRelativePath', {
+                    value: relPath,
+                    writable: true,
+                    configurable: true,
+                  });
+                } catch {}
+              }
               files.push(f);
               resolve();
             },
@@ -140,7 +144,10 @@ export async function getAllDroppedFiles(dataTransfer: DataTransfer): Promise<Fi
     for (const entry of entries) {
       await readEntry(entry);
     }
-  } else if (dataTransfer.files && dataTransfer.files.length > 0) {
+  }
+
+  // Fallback to dataTransfer.files if FileSystemEntry traversal produced nothing
+  if (files.length === 0 && dataTransfer.files && dataTransfer.files.length > 0) {
     files.push(...Array.from(dataTransfer.files));
   }
 

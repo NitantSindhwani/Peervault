@@ -5,26 +5,26 @@ import { ShieldCheck, CheckCircle, ArrowLeft, EyeClosed } from '@phosphor-icons/
 
 export default function PrivacyPolicyPage() {
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-12 font-mono text-xs">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-14 space-y-10 text-sm">
       
       {/* Header */}
-      <div className="space-y-4 border-b border-[var(--border-color)] pb-8">
+      <div className="space-y-3 border-b border-[var(--border-color)] pb-8">
         <Link
           href="/"
-          className="inline-flex items-center gap-2 text-xs text-[var(--accent)] hover:underline mb-2"
+          className="inline-flex items-center gap-2 text-xs font-mono text-[var(--accent)] hover:underline mb-1"
         >
           <ArrowLeft className="w-4 h-4" />
           Back to PeerVault Home
         </Link>
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs text-[var(--success)] font-bold">
-          <ShieldCheck className="w-4 h-4" />
+        <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--success)] font-semibold flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4" weight="bold" />
           <span>Zero-Knowledge Privacy Attestation</span>
         </div>
         <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] font-display">
-          Privacy Policy & Data Principles
+          Privacy Policy &amp; Data Principles
         </h1>
-        <p className="text-sm text-[var(--text-secondary)]">
-          Effective Date: July 24, 2026 • Version 2.0 (Zero-Knowledge Architecture)
+        <p className="font-mono text-xs text-[var(--text-secondary)]">
+          Effective Date: July 24, 2026 · Version 2.0
         </p>
       </div>
 

@@ -26,46 +26,48 @@ function ClipVaultInner() {
     : '';
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-10 font-mono">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-10">
       {/* Header */}
-      <div className="space-y-3">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs text-[var(--accent)]">
-          <Copy className="w-3.5 h-3.5" weight="bold" />
-          <span>ClipVault • Zero-Knowledge Real-Time Sync</span>
+      <div className="space-y-2 border-b border-[var(--border-color)] pb-6">
+        <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--accent)] font-semibold">
+          ClipVault Direct Sync
         </div>
-        <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-[var(--text-primary)] font-display">
+        <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] font-display">
           Encrypted P2P Clipboard
         </h1>
-        <p className="text-sm text-[var(--text-secondary)] max-w-[65ch]">
-          Synchronize code snippets, passwords, and tokens between your phone and laptop instantly over hardware-encrypted WebRTC DataChannels.
+        <p className="text-sm sm:text-base text-[var(--text-secondary)] max-w-[60ch]">
+          Synchronize snippets, keys, and notes directly between paired browsers over ECDH + AES-256-GCM channels.
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Main Code Editor Panel (8 cols) */}
-        <div className="lg:col-span-8 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 space-y-4 shadow-xl">
-          <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3 text-xs">
-            <span className="text-[var(--text-primary)] font-bold flex items-center gap-2 font-display">
-              <Code className="w-4 h-4 text-[var(--accent)]" />
-              Live Synced Clipboard Buffer
+        {/* Main Editor Panel (8 cols) */}
+        <div className="lg:col-span-8 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-color)] pb-3 text-xs">
+            <span className="text-[var(--text-primary)] font-semibold flex items-center gap-2 font-display text-sm">
+              <Code className="w-4 h-4 text-[var(--accent)]" weight="bold" />
+              Live Clipboard Buffer
             </span>
-            <div className="flex items-center gap-2">
-              <span className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold flex items-center gap-1.5 ${
-                status === 'synced'
-                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                  : status === 'pairing'
-                  ? 'bg-amber-500/10 text-amber-400 border border-amber-500/30'
-                  : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
-              }`}>
-                <span className={`w-1.5 h-1.5 rounded-full ${status === 'synced' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+            <div className="flex items-center gap-2 font-mono">
+              <span
+                className={`px-2.5 py-1 rounded text-[10px] uppercase font-semibold flex items-center gap-1.5 border ${
+                  status === 'synced'
+                    ? 'bg-emerald-500/10 text-[var(--success)] border-emerald-500/30'
+                    : status === 'pairing'
+                    ? 'bg-[var(--accent-muted)] text-[var(--accent)] border-[var(--accent)]/30'
+                    : 'bg-[var(--bg-inset)] text-[var(--text-secondary)] border-[var(--border-color)]'
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${status === 'synced' ? 'bg-[var(--success)]' : status === 'pairing' ? 'bg-[var(--accent)]' : 'bg-[var(--text-muted)]'}`} />
                 {status}
               </span>
               <button
+                type="button"
                 onClick={handleCopy}
                 disabled={!content}
-                className="px-3 py-1.5 rounded-md bg-[var(--accent)] text-[var(--bg-main)] text-xs font-bold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer transition-opacity"
+                className="px-3 py-1.5 rounded-md bg-[var(--accent)] text-[#0B0B0D] font-sans text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer transition-opacity"
               >
-                {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                {copied ? <Check className="w-3.5 h-3.5" weight="bold" /> : <Copy className="w-3.5 h-3.5" weight="bold" />}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
@@ -73,63 +75,73 @@ function ClipVaultInner() {
 
           <textarea
             value={content}
-            placeholder={status === 'synced' ? 'Type or paste content here to sync live across devices...' : 'Pair a second device using the QR code to begin real-time sync...'}
+            aria-label="Encrypted P2P Clipboard Buffer"
+            placeholder={
+              status === 'synced'
+                ? 'Type or paste content here to sync live across devices...'
+                : 'Pair a second device using the QR code to begin real-time sync...'
+            }
             onChange={(e) => sendContent(e.target.value)}
             rows={12}
-            className="w-full p-4 rounded-xl bg-[var(--bg-main)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] resize-y font-mono leading-relaxed placeholder:text-[var(--text-secondary)]/50"
+            className="w-full p-4 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] resize-y font-mono leading-relaxed placeholder:text-[var(--text-muted)]"
           />
 
-          <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] pt-1">
+          <div className="flex items-center justify-between font-mono text-[11px] text-[var(--text-secondary)] pt-1">
             <span className="flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)]" />
-              E2EE AES-256-GCM Hardware Encrypted
+              <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)]" weight="bold" />
+              AES-256-GCM Encrypted
             </span>
-            <span>{content.length} characters</span>
+            <span className="tabular-nums">{content.length} characters</span>
           </div>
         </div>
 
         {/* Device Pairing Panel (4 cols) */}
-        <div className="lg:col-span-4 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 space-y-6 text-center shadow-xl">
+        <div className="lg:col-span-4 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-6">
           <div className="space-y-1">
-            <span className="text-xs text-[var(--accent)] uppercase tracking-wider font-bold">Device Pairing</span>
-            <h3 className="text-lg font-bold text-[var(--text-primary)] font-display">Instant Pair QR</h3>
-            <p className="text-xs text-[var(--text-secondary)]">Scan from your mobile camera or another browser window.</p>
+            <span className="font-mono text-[11px] text-[var(--accent)] uppercase tracking-wider font-semibold block">
+              Device Pairing
+            </span>
+            <h2 className="text-lg font-bold text-[var(--text-primary)] font-display">Pair via QR</h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Scan from your mobile camera or open the link in another browser.
+            </p>
           </div>
 
           {pairId ? (
             <div className="space-y-4">
-              <div className="flex justify-center p-3 bg-white rounded-xl w-fit mx-auto shadow-md">
+              <div className="flex justify-center">
                 <QRCodeViewer url={currentPairUrl} size={160} />
               </div>
-              <div className="bg-[var(--bg-main)] p-3 rounded-xl border border-[var(--border-color)] text-xs text-left space-y-2 text-[var(--text-secondary)]">
+              <div className="bg-[var(--bg-inset)] p-3 rounded-md border border-[var(--border-color)] font-mono text-xs space-y-2 text-[var(--text-secondary)]">
                 <div className="flex justify-between items-center text-[11px]">
-                  <span>Room ID:</span>
-                  <span className="text-[var(--text-primary)] font-bold">{pairId}</span>
+                  <span>Room ID</span>
+                  <span className="text-[var(--text-primary)] font-semibold">{pairId}</span>
                 </div>
                 <div className="flex justify-between items-center text-[11px]">
-                  <span>Connection:</span>
-                  <span className="text-[var(--success)] font-bold uppercase">{status}</span>
+                  <span>Status</span>
+                  <span className="text-[var(--success)] font-semibold uppercase">{status}</span>
                 </div>
               </div>
             </div>
           ) : (
             <button
+              type="button"
               onClick={startPairing}
-              className="w-full py-3.5 rounded-lg bg-[var(--accent)] text-[var(--bg-main)] text-xs font-bold hover:opacity-90 transition-opacity glow-amber flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+              className="w-full py-3 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-90 transition-opacity flex items-center justify-center gap-2 cursor-pointer"
             >
               <Lightning className="w-4 h-4" weight="fill" />
-              Generate P2P Pairing Code
+              <span>Generate Pairing Code</span>
             </button>
           )}
 
-          <div className="pt-2 border-t border-[var(--border-color)] text-[11px] text-[var(--text-secondary)] text-left space-y-1">
-            <div className="flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
-              <QrCode className="w-3.5 h-3.5 text-[var(--accent)]" />
-              How Pairing Works:
+          <div className="pt-3 border-t border-[var(--border-color)] text-xs text-[var(--text-secondary)] space-y-1.5">
+            <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+              <QrCode className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
+              <span>Pairing Steps</span>
             </div>
-            <p>1. Open this page on Device A and click Generate Code.</p>
-            <p>2. Scan the QR code or share the URL with Device B.</p>
-            <p>3. Text typed on either device syncs automatically.</p>
+            <p>1. Generate a pairing code on Device A.</p>
+            <p>2. Scan the QR or open the URL on Device B.</p>
+            <p>3. Typed or pasted text syncs directly.</p>
           </div>
         </div>
       </div>
@@ -139,11 +151,13 @@ function ClipVaultInner() {
 
 export default function ClipVaultPage() {
   return (
-    <Suspense fallback={
-      <div className="max-w-7xl mx-auto px-4 py-20 text-center font-mono text-sm text-[var(--text-secondary)]">
-        Loading ClipVault secure session...
-      </div>
-    }>
+    <Suspense
+      fallback={
+        <div className="max-w-7xl mx-auto px-4 py-20 text-center font-mono text-sm text-[var(--text-secondary)]">
+          Loading ClipVault session...
+        </div>
+      }
+    >
       <ClipVaultInner />
     </Suspense>
   );

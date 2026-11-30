@@ -1,69 +1,71 @@
 'use client';
 
-import { Check, X, Lightning, ShieldCheck, Heart } from '@phosphor-icons/react';
+import Link from 'next/link';
+import { Check, X, ArrowRight } from '@phosphor-icons/react';
 
 export function PricingSection() {
   const comparisons = [
-    { feature: 'Cloud File Upload Cost', peervault: '100% Free (₹0 / $0)', cloud: 'Paid Subscriptions ($12-$20/mo)' },
-    { feature: 'File Size Limits', peervault: 'Unlimited (GB / TB Direct Stream)', cloud: 'Capped (2GB - 10GB limits)' },
-    { feature: 'Cloud Storage Privacy', peervault: 'Zero Storage (Direct Peer-to-Peer)', cloud: 'Stored on Cloud Servers' },
-    { feature: 'End-to-End Encryption', peervault: 'AES-256-GCM On-Device', cloud: 'Server-Side Decrypted' },
-    { feature: 'Transfer Speed', peervault: 'Instant LAN / Direct Peer Rate', cloud: 'Throttled Upload Speeds' },
-    { feature: 'Auto-Resume Interrupted Stream', peervault: 'IndexedDB Merkle Tree Auto-Resume', cloud: 'Must Restart From 0%' },
+    { feature: 'Transfer Fee', peervault: '$0 Forever (Open Source)', cloud: '$12 to $20 / month subscriptions' },
+    { feature: 'Maximum File Size', peervault: 'Unlimited Direct Stream', cloud: '2 GB to 10 GB upload caps' },
+    { feature: 'Data Storage Exposure', peervault: 'Zero Server Retention', cloud: 'Cached on third-party disks' },
+    { feature: 'Encryption Key Custody', peervault: 'Derived On-Device (E2EE)', cloud: 'Held or readable by provider' },
+    { feature: 'Start-to-Transfer Wait', peervault: '0.0s Cloud Upload Wait', cloud: 'Full upload required before sharing' },
+    { feature: 'Disconnect Recovery', peervault: 'IndexedDB Chunk Bitmaps', cloud: 'Full restart on timeout' },
   ];
 
   return (
-    <section className="py-20 bg-[var(--bg-surface)] border-b border-[var(--border-color)]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+    <section className="py-20 bg-[var(--bg-main)]">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
         
-        {/* Section Header */}
-        <div className="text-center space-y-3 max-w-2xl mx-auto">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-main)] border border-[var(--border-color)] text-xs font-mono text-[var(--success)]">
-            <Heart className="w-3.5 h-3.5 text-red-400" weight="fill" />
-            <span>100% Free & Open Source Forever</span>
-          </div>
+        <div className="max-w-2xl space-y-3">
           <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] font-display">
-            Why Direct P2P Beats Cloud Uploads
+            Direct Peer-to-Peer vs. Cloud Storage
           </h2>
-          <p className="text-sm text-[var(--text-secondary)] font-mono">
-            Zero subscription fees, zero server storage, and zero upload waiting time.
+          <p className="text-base text-[var(--text-secondary)]">
+            Removing intermediate storage servers eliminates upload queues, bandwidth paywalls, and third-party custody.
           </p>
         </div>
 
-        {/* Comparison Table */}
-        <div className="max-w-4xl mx-auto bg-[var(--bg-main)] border border-[var(--border-color)] rounded-2xl overflow-hidden shadow-2xl font-mono text-xs">
-          <div className="grid grid-cols-12 bg-[var(--bg-surface)] border-b border-[var(--border-color)] p-4 font-bold text-[var(--text-primary)]">
-            <div className="col-span-5">Feature Matrix</div>
-            <div className="col-span-4 text-[var(--accent)] flex items-center gap-1.5">
-              <Lightning className="w-4 h-4" weight="fill" />
-              Hardened PeerVault (Free)
-            </div>
-            <div className="col-span-3 text-[var(--text-secondary)]">Traditional Cloud Storage</div>
-          </div>
-
-          <div className="divide-y divide-[var(--border-color)]/40">
-            {comparisons.map((row, i) => (
-              <div key={i} className="grid grid-cols-12 p-4 items-center hover:bg-[var(--bg-surface)]/50 transition-colors">
-                <div className="col-span-5 font-semibold text-[var(--text-primary)]">{row.feature}</div>
-                <div className="col-span-4 text-[var(--success)] font-bold flex items-center gap-1">
-                  <Check className="w-4 h-4 shrink-0 text-[var(--success)]" weight="bold" />
-                  <span>{row.peervault}</span>
-                </div>
-                <div className="col-span-3 text-[var(--text-secondary)] flex items-center gap-1">
-                  <X className="w-3.5 h-3.5 shrink-0 text-red-400" />
-                  <span>{row.cloud}</span>
-                </div>
-              </div>
-            ))}
-          </div>
+        {/* Clean Architectural Comparison Table */}
+        <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] overflow-x-auto">
+          <table className="w-full text-left border-collapse min-w-[640px]">
+            <thead>
+              <tr className="border-b border-[var(--border-color)] bg-[var(--bg-inset)] font-mono text-xs uppercase tracking-wider">
+                <th className="py-4 px-5 text-[var(--text-muted)] font-semibold">Capability</th>
+                <th className="py-4 px-5 text-[var(--accent)] font-semibold">PeerVault Direct</th>
+                <th className="py-4 px-5 text-[var(--text-secondary)] font-semibold">Traditional Cloud</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-color)] text-sm">
+              {comparisons.map((row) => (
+                <tr key={row.feature} className="hover:bg-[var(--bg-main)]/50 transition-colors">
+                  <td className="py-4 px-5 font-medium text-[var(--text-primary)]">{row.feature}</td>
+                  <td className="py-4 px-5 text-[var(--text-primary)]">
+                    <span className="inline-flex items-center gap-2">
+                      <Check className="w-4 h-4 text-[var(--success)] shrink-0" weight="bold" />
+                      <span>{row.peervault}</span>
+                    </span>
+                  </td>
+                  <td className="py-4 px-5 text-[var(--text-secondary)]">
+                    <span className="inline-flex items-center gap-2">
+                      <X className="w-4 h-4 text-[var(--text-muted)] shrink-0" weight="bold" />
+                      <span>{row.cloud}</span>
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
 
-        {/* Summary Badge */}
-        <div className="text-center pt-2 font-mono text-xs text-[var(--text-secondary)]">
-          <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[var(--bg-main)] border border-[var(--border-color)] shadow-sm">
-            <ShieldCheck className="w-4 h-4 text-[var(--success)]" />
-            <span>Zero Subscription Fees • Zero Account Required • Unlimited Transfers</span>
-          </span>
+        <div className="pt-2">
+          <Link
+            href="/send"
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-sm font-semibold hover:opacity-90 active:scale-[0.98] transition-all"
+          >
+            <span>Send File</span>
+            <ArrowRight className="w-4 h-4" weight="bold" />
+          </Link>
         </div>
 
       </div>

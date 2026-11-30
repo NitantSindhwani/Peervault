@@ -8,7 +8,9 @@ import {
   SpeakerSimpleSlash,
   CornersOut,
   ArrowsIn,
-  Clock,
+  MusicNotes,
+  DownloadSimple,
+  WarningCircle,
 } from '@phosphor-icons/react';
 import { formatBytes } from '@/lib/utils/format';
 
@@ -16,22 +18,33 @@ export interface MediaPlayerProps {
   src: string;
   fileName: string;
   fileSize?: number;
+  mimeType?: string;
   type?: 'video' | 'audio';
   isLivePreview?: boolean;
 }
 
-export function MediaPlayer({ src, fileName, fileSize, type = 'video', isLivePreview = false }: MediaPlayerProps) {
+export function MediaPlayer({
+  src,
+  fileName,
+  fileSize,
+  mimeType,
+  type = 'video',
+  isLivePreview = false,
+}: MediaPlayerProps) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [bufferedPercent, setBufferedPercent] = useState(0);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [resolution, setResolution] = useState<{ w: number; h: number } | null>(null);
 
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -39,37 +52,89 @@ export function MediaPlayer({ src, fileName, fileSize, type = 'video', isLivePre
     const media = mediaRef.current;
     if (!media) return;
 
+    setMediaError(null);
+    setCurrentTime(0);
+    setDuration(0);
+    setIsPlaying(false);
+    setResolution(null);
+
     const onTimeUpdate = () => setCurrentTime(media.currentTime);
-    const onLoadedMetadata = () => setDuration(media.duration);
+    const onDuration = () => {
+      if (media.duration && isFinite(media.duration)) {
+        setDuration(media.duration);
+      }
+      if (media instanceof HTMLVideoElement && media.videoWidth > 0 && media.videoHeight > 0) {
+        setResolution({ w: media.videoWidth, h: media.videoHeight });
+      }
+    };
+    const onProgress = () => {
+      if (media.buffered.length > 0 && media.duration > 0) {
+        const end = media.buffered.end(media.buffered.length - 1);
+        setBufferedPercent(Math.min(100, (end / media.duration) * 100));
+      }
+    };
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
     const onEnded = () => setIsPlaying(false);
+    const onError = () => {
+      const code = media.error?.code;
+      const hint =
+        code === 4
+          ? 'Your browser cannot natively decode this video codec container. Save the file to play it locally.'
+          : code === 3
+          ? 'Media stream decoding hit an incompatible frame. Try saving the file locally to inspect.'
+          : 'Unable to play media inline in this browser.';
+      setMediaError(hint);
+      setIsPlaying(false);
+    };
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
 
     media.addEventListener('timeupdate', onTimeUpdate);
-    media.addEventListener('loadedmetadata', onLoadedMetadata);
+    media.addEventListener('loadedmetadata', onDuration);
+    media.addEventListener('durationchange', onDuration);
+    media.addEventListener('progress', onProgress);
+    media.addEventListener('play', onPlay);
+    media.addEventListener('pause', onPause);
     media.addEventListener('ended', onEnded);
+    media.addEventListener('error', onError);
     document.addEventListener('fullscreenchange', onFsChange);
+
+    // Explicitly trigger load in case src updated dynamically
+    try {
+      media.load();
+    } catch {}
 
     return () => {
       if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
       media.removeEventListener('timeupdate', onTimeUpdate);
-      media.removeEventListener('loadedmetadata', onLoadedMetadata);
+      media.removeEventListener('loadedmetadata', onDuration);
+      media.removeEventListener('durationchange', onDuration);
+      media.removeEventListener('progress', onProgress);
+      media.removeEventListener('play', onPlay);
+      media.removeEventListener('pause', onPause);
       media.removeEventListener('ended', onEnded);
+      media.removeEventListener('error', onError);
       document.removeEventListener('fullscreenchange', onFsChange);
     };
   }, [src]);
 
-  const togglePlay = useCallback(() => {
-    if (!mediaRef.current) return;
-    if (isPlaying) {
-      mediaRef.current.pause();
-      setIsPlaying(false);
+  const togglePlay = useCallback(async () => {
+    const media = mediaRef.current;
+    if (!media || mediaError) return;
+    if (!media.paused) {
+      media.pause();
     } else {
-      mediaRef.current.play();
-      setIsPlaying(true);
+      try {
+        await media.play();
+      } catch (err: any) {
+        if (err?.name === 'NotSupportedError') {
+          setMediaError('This video codec is not supported by inline browser playback. Save the file to play locally.');
+        }
+      }
     }
-  }, [isPlaying]);
+  }, [mediaError]);
 
   const toggleMute = useCallback(() => {
     if (!mediaRef.current) return;
@@ -92,18 +157,19 @@ export function MediaPlayer({ src, fileName, fileSize, type = 'video', isLivePre
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.activeElement?.tagName === 'INPUT') return;
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
       if (e.code === 'Space') {
         e.preventDefault();
-        togglePlay();
+        void togglePlay();
       } else if (e.code === 'KeyF' && type === 'video') {
         e.preventDefault();
         toggleFullscreen();
       } else if (e.code === 'KeyM') {
         e.preventDefault();
         toggleMute();
-      } else if (e.code === 'ArrowRight' && mediaRef.current) {
+      } else if (e.code === 'ArrowRight' && mediaRef.current && isFinite(mediaRef.current.duration)) {
         try {
           mediaRef.current.currentTime = Math.min(mediaRef.current.duration, mediaRef.current.currentTime + 5);
         } catch {}
@@ -122,6 +188,7 @@ export function MediaPlayer({ src, fileName, fileSize, type = 'video', isLivePre
     if (!mediaRef.current) return;
     setVolume(newVolume);
     mediaRef.current.volume = newVolume;
+    mediaRef.current.muted = newVolume === 0;
     setIsMuted(newVolume === 0);
   };
 
@@ -143,9 +210,13 @@ export function MediaPlayer({ src, fileName, fileSize, type = 'video', isLivePre
   };
 
   const formatTime = (seconds: number) => {
-    if (isNaN(seconds)) return '00:00';
-    const mins = Math.floor(seconds / 60);
+    if (isNaN(seconds) || !isFinite(seconds)) return '00:00';
+    const hrs = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
     const secs = Math.floor(seconds % 60);
+    if (hrs > 0) {
+      return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+    }
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
@@ -157,166 +228,215 @@ export function MediaPlayer({ src, fileName, fileSize, type = 'video', isLivePre
     }, 3000);
   };
 
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
   return (
     <div
       ref={containerRef}
       onMouseMove={handleMouseMove}
-      className={`relative w-full rounded-2xl bg-[var(--bg-main)] border border-[var(--border-color)] overflow-hidden shadow-2xl group font-mono transition-all ${
+      className={`relative w-full rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] overflow-hidden group transition-all ${
         isFullscreen ? 'fixed inset-0 z-50 h-screen w-screen max-h-none rounded-none border-none flex flex-col justify-between bg-black' : ''
       }`}
     >
-      {/* Media Element */}
+      {/* Top Info Bar */}
+      <div className="px-4 py-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex items-center justify-between gap-3 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          {isLivePreview && (
+            <span className="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0" />
+          )}
+          <span className="font-medium text-[var(--text-primary)] truncate">{fileName}</span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0 font-mono text-[11px] text-[var(--text-secondary)]">
+          {resolution && <span>{resolution.w}×{resolution.h}</span>}
+          {mimeType && mimeType !== 'application/octet-stream' && (
+            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-inset)] border border-[var(--border-color)] text-[10px]">
+              {mimeType.split('/')[1]?.toUpperCase() || mimeType}
+            </span>
+          )}
+          {fileSize && fileSize > 0 ? (
+            <span className="text-[var(--accent)] font-semibold">{formatBytes(fileSize)}</span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Media Viewport */}
       <div className={`relative bg-black flex items-center justify-center ${isFullscreen ? 'flex-1 h-full w-full max-h-none overflow-hidden' : 'min-h-[260px] max-h-[500px]'}`}>
-        {isLivePreview && (
-          <div className="absolute top-3 left-3 z-20 flex items-center gap-2 px-3 py-1 rounded-full bg-black/80 border border-[var(--accent)]/50 text-[10px] text-[var(--accent)] font-bold shadow-lg backdrop-blur-md">
-            <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-ping" />
-            <span>LIVE P2P STREAM PREVIEW</span>
+        {mediaError ? (
+          <div className="p-8 text-center space-y-4 max-w-md mx-auto">
+            <div className="w-12 h-12 rounded-lg bg-red-500/10 border border-red-500/30 text-[var(--error)] flex items-center justify-center mx-auto">
+              <WarningCircle className="w-6 h-6" weight="bold" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-sm font-semibold text-[var(--text-primary)]">Inline Playback Unavailable</p>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{mediaError}</p>
+            </div>
+            <a
+              href={src}
+              download={fileName}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-90 transition-opacity"
+            >
+              <DownloadSimple className="w-4 h-4" weight="bold" />
+              <span>Save File & Open Locally</span>
+            </a>
           </div>
-        )}
-
-        {/* Video Top Title & Size Overlay */}
-        {type === 'video' && (
-          <div
-            className={`absolute top-0 inset-x-0 bg-gradient-to-b from-black/80 via-black/40 to-transparent p-4 flex items-center justify-between text-xs font-mono text-white/90 z-20 transition-opacity duration-300 pointer-events-none ${
-              showControls || !isPlaying ? 'opacity-100' : 'opacity-0'
-            }`}
-          >
-            <span className="font-bold truncate max-w-[70%]">{fileName}</span>
-            {fileSize && fileSize > 0 ? (
-              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-black/60 border border-white/20 text-[var(--accent)] font-semibold shrink-0">
-                {formatBytes(fileSize)}
-              </span>
-            ) : null}
-          </div>
-        )}
-
-        {type === 'video' ? (
+        ) : type === 'video' ? (
           <video
             // @ts-ignore
             ref={mediaRef}
             src={src}
-            onClick={togglePlay}
+            playsInline
+            preload="auto"
+            onClick={() => void togglePlay()}
             className={`w-full object-contain cursor-pointer ${isFullscreen ? 'h-full max-h-none' : 'h-full max-h-[500px]'}`}
           />
         ) : (
-          <div className="p-12 text-center space-y-4">
-            <div className="w-16 h-16 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--accent)] flex items-center justify-center mx-auto">
-              <Clock className="w-8 h-8" />
+          <div className="p-10 text-center space-y-4 w-full">
+            <div className="w-14 h-14 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--accent)] flex items-center justify-center mx-auto">
+              <MusicNotes className="w-7 h-7" weight="bold" />
             </div>
             <audio
               // @ts-ignore
               ref={mediaRef}
               src={src}
+              preload="auto"
             />
-            <p className="text-sm font-bold text-[var(--text-primary)]">
-              {fileName} {fileSize && fileSize > 0 ? <span className="text-xs font-mono text-[var(--text-secondary)] font-normal">• {formatBytes(fileSize)}</span> : null}
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              {fileName}{' '}
+              {fileSize && fileSize > 0 ? (
+                <span className="text-xs font-mono text-[var(--text-secondary)] font-normal">
+                  · {formatBytes(fileSize)}
+                </span>
+              ) : null}
             </p>
           </div>
         )}
 
-        {/* Big Play Overlay Button on Hover */}
-        {!isPlaying && (
+        {/* Center Play Trigger */}
+        {!isPlaying && !mediaError && (
           <button
-            onClick={togglePlay}
-            className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-[var(--accent)] text-[var(--bg-main)] flex items-center justify-center shadow-2xl hover:scale-110 transition-transform cursor-pointer glow-amber"
+            type="button"
+            onClick={() => void togglePlay()}
+            aria-label="Play media"
+            className="absolute inset-0 m-auto w-14 h-14 rounded-full bg-[var(--accent)] text-[#0B0B0D] flex items-center justify-center shadow-lg hover:scale-105 transition-transform cursor-pointer"
           >
-            <Play className="w-8 h-8 ml-1" weight="fill" />
+            <Play className="w-6 h-6 ml-0.5" weight="fill" />
           </button>
         )}
       </div>
 
-      {/* Control Bar Overlay */}
-      <div
-        className={`absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-4 space-y-3 transition-opacity duration-300 ${
-          showControls || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        {/* Scrubber Range Input */}
-        <div className="space-y-1">
-          <label htmlFor="media-scrubber-input" className="sr-only">
-            Seek Video Time
-          </label>
-          <input
-            id="media-scrubber-input"
-            name="mediaScrubber"
-            type="range"
-            min={0}
-            max={duration || 100}
-            step={0.1}
-            value={currentTime}
-            onChange={handleSeek}
-            className="w-full accent-[var(--accent)] bg-gray-700 h-1.5 rounded-lg cursor-pointer appearance-none"
-          />
-          <div className="flex justify-between text-[10px] text-[var(--text-secondary)]">
-            <span>{formatTime(currentTime)}</span>
-            <span>{formatTime(duration)}</span>
-          </div>
-        </div>
-
-        {/* Controls Row */}
-        <div className="flex items-center justify-between gap-4 text-xs text-[var(--text-primary)]">
-          
-          {/* Left Controls: Play, Volume */}
-          <div className="flex items-center gap-3">
-            <button
-              onClick={togglePlay}
-              className="p-2 rounded-lg bg-[var(--bg-surface)] text-[var(--accent)] border border-[var(--border-color)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-            >
-              {isPlaying ? <Pause className="w-4 h-4" weight="fill" /> : <Play className="w-4 h-4 ml-0.5" weight="fill" />}
-            </button>
-
-            {/* Volume Control */}
-            <div className="flex items-center gap-2">
-              <button onClick={toggleMute} className="text-[var(--text-secondary)] hover:text-[var(--accent)]">
-                {isMuted || volume === 0 ? <SpeakerSimpleSlash className="w-4 h-4 text-red-400" /> : <SpeakerHigh className="w-4 h-4" />}
-              </button>
-              <label htmlFor="media-volume-input" className="sr-only">
-                Volume Control
-              </label>
+      {/* Control Bar */}
+      {!mediaError && (
+        <div
+          className={`bg-[var(--bg-surface)] border-t border-[var(--border-color)] px-4 py-3 space-y-2.5 transition-opacity duration-200 ${
+            isFullscreen
+              ? `absolute bottom-0 inset-x-0 bg-black/85 backdrop-blur-md ${showControls || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'}`
+              : 'opacity-100'
+          }`}
+        >
+          {/* Scrubber with Buffer Indicator */}
+          <div className="space-y-1">
+            <label htmlFor="media-scrubber-input" className="sr-only">
+              Seek Media Time
+            </label>
+            <div className="relative h-4 flex items-center">
+              <div className="absolute inset-x-0 h-1 bg-[var(--border-color)] rounded-full overflow-hidden pointer-events-none">
+                <div
+                  className="h-full bg-[var(--text-muted)]/60 transition-all"
+                  style={{ width: `${bufferedPercent}%` }}
+                />
+                <div
+                  className="h-full bg-[var(--accent)] -mt-1 transition-all"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
               <input
-                id="media-volume-input"
-                name="mediaVolume"
+                id="media-scrubber-input"
+                name="mediaScrubber"
                 type="range"
                 min={0}
-                max={1}
-                step={0.05}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
-                className="w-16 accent-[var(--accent)] h-1 bg-gray-700 rounded-lg cursor-pointer"
+                max={duration || 100}
+                step={0.1}
+                value={currentTime}
+                onChange={handleSeek}
+                className="relative z-10 w-full accent-[var(--accent)] h-4 opacity-0 cursor-pointer"
               />
             </div>
+            <div className="flex justify-between font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
+              <span>{formatTime(currentTime)}</span>
+              <span>{formatTime(duration)}</span>
+            </div>
           </div>
 
-          {/* Right Controls: Speed Selector, Fullscreen */}
-          <div className="flex items-center gap-3">
-            {/* Speed Selector */}
-            <div className="flex items-center gap-1 bg-[var(--bg-surface)] px-2 py-1 rounded-lg border border-[var(--border-color)] text-[10px]">
-              {[0.75, 1, 1.25, 1.5, 2].map((s) => (
+          {/* Controls Row */}
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void togglePlay()}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                className="px-2.5 py-1.5 rounded-md bg-[var(--bg-inset)] text-[var(--accent)] border border-[var(--border-color)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+              >
+                {isPlaying ? <Pause className="w-4 h-4" weight="fill" /> : <Play className="w-4 h-4" weight="fill" />}
+              </button>
+
+              <div className="flex items-center gap-2">
                 <button
-                  key={s}
-                  onClick={() => handleSpeedChange(s)}
-                  className={`px-1.5 py-0.5 rounded ${
-                    playbackSpeed === s ? 'bg-[var(--accent)] text-[var(--bg-main)] font-bold' : 'text-[var(--text-secondary)]'
-                  }`}
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={isMuted ? 'Unmute' : 'Mute'}
+                  className="text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
                 >
-                  {s}x
+                  {isMuted || volume === 0 ? <SpeakerSimpleSlash className="w-4 h-4 text-[var(--error)]" /> : <SpeakerHigh className="w-4 h-4" />}
                 </button>
-              ))}
+                <label htmlFor="media-volume-input" className="sr-only">
+                  Volume Control
+                </label>
+                <input
+                  id="media-volume-input"
+                  name="mediaVolume"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={isMuted ? 0 : volume}
+                  onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
+                  className="w-16 accent-[var(--accent)] h-1 bg-[var(--border-color)] rounded cursor-pointer"
+                />
+              </div>
             </div>
 
-            {type === 'video' && (
-              <button
-                onClick={toggleFullscreen}
-                className="p-2 rounded-lg bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-color)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-                title="Toggle Fullscreen (F)"
-              >
-                {isFullscreen ? <ArrowsIn className="w-4 h-4" /> : <CornersOut className="w-4 h-4" />}
-              </button>
-            )}
-          </div>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 bg-[var(--bg-inset)] px-1.5 py-1 rounded-md border border-[var(--border-color)] font-mono text-[10px]">
+                {[0.75, 1, 1.25, 1.5, 2].map((s) => (
+                  <button
+                    type="button"
+                    key={s}
+                    onClick={() => handleSpeedChange(s)}
+                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                      playbackSpeed === s
+                        ? 'bg-[var(--accent)] text-[#0B0B0D] font-bold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {s}x
+                  </button>
+                ))}
+              </div>
 
+              {type === 'video' && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="p-1.5 rounded-md bg-[var(--bg-inset)] text-[var(--text-secondary)] border border-[var(--border-color)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                  title="Toggle Fullscreen (F)"
+                >
+                  {isFullscreen ? <ArrowsIn className="w-4 h-4" /> : <CornersOut className="w-4 h-4" />}
+                </button>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

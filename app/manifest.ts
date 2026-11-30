@@ -7,8 +7,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: 'Zero-knowledge browser-to-browser P2P binary file streaming platform',
     start_url: '/',
     display: 'standalone',
-    background_color: '#0d0f14',
-    theme_color: '#ea8c28',
+    background_color: '#0b0b0d',
+    theme_color: '#ff5424',
     icons: [
       {
         src: '/favicon.ico',

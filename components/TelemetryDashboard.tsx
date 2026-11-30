@@ -1,9 +1,9 @@
+'use client';
+
 import { useState, useEffect, useMemo } from 'react';
 import { Gauge, GitFork } from '@phosphor-icons/react';
 import { SpeedGraph } from './SpeedGraph';
 import { NodeTopologyCanvas } from './NodeTopologyCanvas';
-import { SpotlightCard } from './SpotlightCard';
-
 import { getHardwareCapabilities } from '@/lib/hardware/hardware-detector';
 
 export interface TelemetryData {
@@ -41,7 +41,7 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
     chunkIndex: 0,
     totalChunks: 0,
     progressPercent: 0,
-    connectionType: 'Direct LAN/P2P',
+    connectionType: 'direct_host',
     merkleVerifiedCount: 0,
     memoryUsedMb: getRealMemoryMb(),
     chunkSizeBytes: 65408,
@@ -87,8 +87,8 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
 
     const interval = setInterval(() => {
       setTelemetry((prev) => {
-        const nextChunk = Math.min(prev.totalChunks, prev.chunkIndex + 45);
-        const nextProgress = Math.min(100, Math.round((nextChunk / prev.totalChunks) * 100));
+        const nextChunk = Math.min(prev.totalChunks || 1000, prev.chunkIndex + 45);
+        const nextProgress = Math.min(100, Math.round((nextChunk / (prev.totalChunks || 1000)) * 100));
         const speedVar = parseFloat((100 + Math.sin(Date.now() / 1000) * 20).toFixed(1));
         const rttVar = parseFloat(Math.max(1, 2.0 + Math.cos(Date.now() / 800) * 0.8).toFixed(1));
 
@@ -99,6 +99,7 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
           transferSpeedMb: speedVar,
           rttMs: rttVar,
           chunkIndex: nextChunk,
+          totalChunks: prev.totalChunks || 1000,
           progressPercent: nextProgress,
           merkleVerifiedCount: nextChunk,
           memoryUsedMb: parseFloat((45 + Math.sin(Date.now() / 2000) * 5).toFixed(1)),
@@ -110,107 +111,112 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
   }, [mock, liveData]);
 
   return (
-    <SpotlightCard className="p-6 space-y-6">
+    <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] p-6 space-y-5 shadow-md">
       
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-color)] pb-4">
         <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-[var(--bg-main)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)]">
+          <div className="w-9 h-9 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)]">
             <Gauge className="w-5 h-5" weight="bold" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="font-mono text-sm font-bold text-[var(--text-primary)] font-display">Real-Time Telemetry Dashboard</h3>
-              {mock && (
-                <span className="px-2 py-0.5 rounded bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/30 font-mono text-[10px] uppercase font-bold">
-                  Demo Simulation
-                </span>
-              )}
-            </div>
-            <span className="text-[11px] font-mono text-[var(--text-secondary)]">WebRTC DataChannel • SCTP Stream #0</span>
+            <h3 className="text-sm font-semibold text-[var(--text-primary)] font-display">
+              Live Transfer Telemetry
+            </h3>
+            <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+              WebRTC DataChannel · {hw.cpuCores} Threads · {hw.ramGB} GB RAM
+            </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-          <span className="px-2.5 py-1 rounded-full bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/30 font-semibold flex items-center gap-1.5 text-[11px]">
-            <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
-            {hw.hardwareTierName} Engine • {hw.cpuCores} Threads • {hw.gpuName} • {hw.ramGB}GB RAM ({hw.ramBudgetMB >= 1024 ? `${(hw.ramBudgetMB / 1024).toFixed(1)}GB` : `${hw.ramBudgetMB}MB`} RAM Budget)
+        <div className="flex items-center gap-2 font-mono text-[11px]">
+          <span className="px-2.5 py-1 rounded bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-secondary)]">
+            {telemetry.bbrState}
           </span>
-          <span className="px-2.5 py-1 rounded-full bg-[var(--success)]/10 text-[var(--success)] border border-[var(--success)]/30 font-semibold flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[var(--success)] animate-pulse" />
+          <span className="px-2.5 py-1 rounded bg-[var(--success)]/10 text-[var(--success)] border border-[var(--success)]/30 font-semibold">
             {telemetry.connectionType}
           </span>
         </div>
       </div>
 
-      {/* Kinetic 60fps WebRTC Packet Arc Canvas */}
+      {/* Topology Canvas */}
       <NodeTopologyCanvas
         speedBytesPerSec={telemetry.transferSpeedMb * 1024 * 1024}
         rttMs={telemetry.rttMs}
       />
 
-      {/* Speed & Progress Hero Metric */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-        
-        {/* Speed */}
-        <div className="bg-[var(--bg-main)] p-4 rounded-xl border border-[var(--border-color)] space-y-2">
-          <span className="text-[10px] font-mono text-[var(--text-secondary)] uppercase tracking-wider">Throughput Rate</span>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-mono font-bold text-[var(--text-primary)] tabular-nums">{telemetry.transferSpeedMb}</span>
-            <span className="text-xs font-mono text-[var(--accent)] font-bold">MB/s</span>
-            <span className="text-[11px] font-mono text-[var(--text-secondary)]">({(telemetry.transferSpeedMb * 8).toFixed(0)} Mbps)</span>
+      {/* Key Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-2">
+          <span className="text-[11px] font-mono text-[var(--text-muted)] uppercase tracking-wider block">
+            Throughput
+          </span>
+          <div className="flex items-baseline gap-2 font-mono">
+            <span className="text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+              {telemetry.transferSpeedMb}
+            </span>
+            <span className="text-xs text-[var(--accent)] font-semibold">MB/s</span>
+            <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+              ({(telemetry.transferSpeedMb * 8).toFixed(0)} Mbps)
+            </span>
           </div>
-          <SpeedGraph data={speedHistory} height={32} />
+          <SpeedGraph data={speedHistory} height={30} />
         </div>
 
-        {/* RTT Ping */}
-        <div className="bg-[var(--bg-main)] p-4 rounded-xl border border-[var(--border-color)] space-y-1">
-          <span className="text-[10px] font-mono text-[var(--text-secondary)] uppercase tracking-wider">Round Trip Time (RTT)</span>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-mono font-bold text-[var(--text-primary)] tabular-nums">{telemetry.rttMs}</span>
-            <span className="text-xs font-mono text-[var(--success)]">ms</span>
+        <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-1">
+          <span className="text-[11px] font-mono text-[var(--text-muted)] uppercase tracking-wider block">
+            Round Trip Time
+          </span>
+          <div className="flex items-baseline gap-2 font-mono">
+            <span className="text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+              {telemetry.rttMs}
+            </span>
+            <span className="text-xs text-[var(--success)]">ms</span>
           </div>
-          <p className="text-[10px] font-mono text-[var(--text-secondary)] pt-4">Sampling via Control Frame</p>
+          <p className="text-[11px] text-[var(--text-muted)] pt-3">Control channel RTT</p>
         </div>
 
-        {/* Memory Heap */}
-        <div className="bg-[var(--bg-main)] p-4 rounded-xl border border-[var(--border-color)] space-y-1">
-          <span className="text-[10px] font-mono text-[var(--text-secondary)] uppercase tracking-wider">Browser JS Heap Memory</span>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-mono font-bold text-[var(--text-primary)] tabular-nums">{telemetry.memoryUsedMb}</span>
-            <span className="text-xs font-mono text-[var(--text-secondary)]">MB</span>
+        <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-1">
+          <span className="text-[11px] font-mono text-[var(--text-muted)] uppercase tracking-wider block">
+            JS Heap Memory
+          </span>
+          <div className="flex items-baseline gap-2 font-mono">
+            <span className="text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+              {telemetry.memoryUsedMb}
+            </span>
+            <span className="text-xs text-[var(--text-secondary)]">MB</span>
           </div>
-          <p className="text-[10px] font-mono text-[var(--success)] pt-4">High-Speed Mode &lt; 2.0 GB RAM</p>
+          <p className="text-[11px] text-[var(--text-muted)] pt-3">Paged disk streaming</p>
         </div>
-
       </div>
 
-      {/* Progress Bar & Merkle Verification */}
-      <div className="bg-[var(--bg-main)] p-5 rounded-xl border border-[var(--border-color)] space-y-3 font-mono text-xs">
+      {/* Merkle Integrity Progress */}
+      <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-3 font-mono text-xs">
         <div className="flex justify-between items-center">
-          <span className="text-[var(--text-primary)] font-bold flex items-center gap-2">
-            <GitFork className="w-4 h-4 text-[var(--accent)]" />
-            BLAKE3 Merkle Integrity Engine
+          <span className="text-[var(--text-primary)] font-semibold flex items-center gap-2">
+            <GitFork className="w-4 h-4 text-[var(--accent)]" weight="bold" />
+            BLAKE3 Merkle Integrity
           </span>
-          <span className="text-[var(--accent)] font-bold">
+          <span className="text-[var(--accent)] font-semibold tabular-nums">
             {(Math.round(telemetry.progressPercent * 10) / 10).toFixed(1)}% Complete
           </span>
         </div>
 
-        {/* Progress Bar */}
-        <div className="w-full bg-[var(--border-color)] h-3 rounded-full overflow-hidden">
+        <div className="w-full bg-[var(--bg-surface)] border border-[var(--border-color)] h-2.5 rounded-full overflow-hidden">
           <div
-            className="bg-[var(--accent)] h-full transition-all duration-300 glow-amber"
+            className="bg-[var(--accent)] h-full transition-all duration-200"
             style={{ width: `${telemetry.progressPercent}%` }}
           />
         </div>
 
-        <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
-          <span>Verified Leaves: {telemetry.merkleVerifiedCount.toLocaleString()} / {telemetry.totalChunks.toLocaleString()}</span>
-          <span>Chunk Size: {Math.round((telemetry.chunkSizeBytes ?? 65408) / 1024)} KB</span>
+        <div className="flex justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
+          <span>
+            Verified Leaves: {telemetry.merkleVerifiedCount.toLocaleString()} / {telemetry.totalChunks.toLocaleString()}
+          </span>
+          <span>Chunk: {Math.round((telemetry.chunkSizeBytes ?? 65408) / 1024)} KB</span>
         </div>
       </div>
 
-    </SpotlightCard>
+    </div>
   );
 }

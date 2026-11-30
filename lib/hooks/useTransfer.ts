@@ -1,11 +1,21 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   generateECDHKeyPair,
+  importPeerPublicKey,
+  deriveSharedSymmetricKey,
+  deriveSharedEcdhBits,
+  deriveVerificationSAS,
   deriveKeyFromPassphrase,
   encryptChunk,
   decryptChunk,
+  hexToArrayBuffer,
 } from '@/lib/crypto/crypto-engine';
-import { createSenderPeerConnection, createReceiverPeerConnection, PeerChannels } from '@/lib/webrtc/peer-connection';
+import {
+  createSenderPeerConnection,
+  createReceiverPeerConnection,
+  prefetchRuntimeIceServers,
+  PeerChannels,
+} from '@/lib/webrtc/peer-connection';
 import { BBRPacer } from '@/lib/webrtc/bbr-pacer';
 import { BackpressureController } from '@/lib/webrtc/backpressure';
 import { AdaptiveChunkScaler } from '@/lib/webrtc/adaptive-chunk';
@@ -43,6 +53,7 @@ export interface UseTransferOptions {
   file?: File | null;
   passphrase?: string;
   useOpaque?: boolean;
+  usePostQuantum?: boolean;
   enableStaging?: boolean;
   ttlHours?: number;
   maxDownloads?: number;
@@ -81,6 +92,7 @@ export function useTransfer({
   file,
   passphrase,
   useOpaque: _useOpaque = false,
+  usePostQuantum = false,
   enableStaging: _enableStaging = true,
   ttlHours = 24,
   maxDownloads = 1,
@@ -91,7 +103,27 @@ export function useTransfer({
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [receivedBlobUrl, setReceivedBlobUrl] = useState<string | null>(null);
   const [receivedFileName, setReceivedFileName] = useState<string | null>(null);
+  const [receivedMimeType, setReceivedMimeType] = useState<string>('application/octet-stream');
   const [receivedSavedToDisk, setReceivedSavedToDisk] = useState(false);
+  const [securityCode, setSecurityCode] = useState<string | null>(null);
+  const [encryptionMode, setEncryptionMode] = useState<string>('ECDH P-256 + AES-256-GCM');
+
+  const passphraseRef = useRef<string | undefined>(passphrase);
+  useEffect(() => {
+    passphraseRef.current = passphrase;
+  }, [passphrase]);
+
+  const usePostQuantumRef = useRef<boolean>(usePostQuantum);
+  useEffect(() => {
+    usePostQuantumRef.current = usePostQuantum;
+  }, [usePostQuantum]);
+
+  const activeRoomIdRef = useRef<string | null>(initialRoomId || null);
+  const receivedBlobUrlRef = useRef<string | null>(null);
+  const abortedRef = useRef(false);
+  const localPubKeyHexRef = useRef<string | null>(null);
+  const localKyberRef = useRef<{ publicKey: Uint8Array; secretKey: Uint8Array } | null>(null);
+  const kyberCipherTextHexRef = useRef<string | null>(null);
 
   const [telemetry, setTelemetry] = useState<LiveTelemetryState>({
     bytesTransferred: 0,
@@ -258,14 +290,19 @@ export function useTransfer({
     };
   }, [state, acquireWakeLock, releaseWakeLock]);
 
-  // Initialize WorkerPool and KeepAlive
+  // Initialize WorkerPool, KeepAlive, and pre-warm ICE server list
   useEffect(() => {
     workerPoolRef.current = new WorkerPool(3);
     workerPoolRef.current.init();
     keepAliveRef.current = new KeepAliveManager();
+    void prefetchRuntimeIceServers();
 
     return () => {
       releaseWakeLock();
+      if (receivedBlobUrlRef.current) {
+        try { URL.revokeObjectURL(receivedBlobUrlRef.current); } catch {}
+        receivedBlobUrlRef.current = null;
+      }
       workerPoolRef.current?.terminate();
       keepAliveRef.current?.stop();
       bbrRef.current?.stopPingLoop();
@@ -277,13 +314,25 @@ export function useTransfer({
   }, [releaseWakeLock]);
 
   const resetTransfer = useCallback(() => {
+    abortedRef.current = false;
     senderStartedRef.current = false;
     receiverStartedRef.current = null;
+    activeRoomIdRef.current = null;
     lastAppliedAnswerRef.current = null;
+    localPubKeyHexRef.current = null;
+    localKyberRef.current = null;
+    kyberCipherTextHexRef.current = null;
     isFinalizingRef.current = false;
     setReceivedSavedToDisk(false);
+    setSecurityCode(null);
+    setEncryptionMode('ECDH P-256 + AES-256-GCM');
+    if (receivedBlobUrlRef.current) {
+      try { URL.revokeObjectURL(receivedBlobUrlRef.current); } catch {}
+      receivedBlobUrlRef.current = null;
+    }
     setReceivedBlobUrl(null);
     setReceivedFileName(null);
+    setReceivedMimeType('application/octet-stream');
     receiverStreamingRef.current = false;
     receiverProgressRef.current = {
       bytesTransferred: 0,
@@ -330,6 +379,38 @@ export function useTransfer({
     });
   }, []);
 
+  const abortTransfer = useCallback(() => {
+    abortedRef.current = true;
+    try {
+      const ch = peerChannelsRef.current?.controlChannel;
+      if (ch && ch.readyState === 'open') {
+        ch.send(JSON.stringify({ type: 'transfer_aborted' }));
+      }
+    } catch {}
+    if (telemetryIntervalRef.current) {
+      clearInterval(telemetryIntervalRef.current);
+      telemetryIntervalRef.current = null;
+    }
+    if (signalPollerRef.current) clearInterval(signalPollerRef.current);
+    if (statsPollerRef.current) clearInterval(statsPollerRef.current);
+    if (stagingFallbackTimerRef.current) clearTimeout(stagingFallbackTimerRef.current);
+    bbrRef.current?.stopPingLoop();
+    keepAliveRef.current?.stop();
+    if (peerChannelsRef.current?.pc) {
+      try { peerChannelsRef.current.pc.close(); } catch {}
+      peerChannelsRef.current = null;
+    }
+    if (wsSignalerRef.current) {
+      try { wsSignalerRef.current.close(); } catch {}
+      wsSignalerRef.current = null;
+    }
+    senderStartedRef.current = false;
+    receiverStartedRef.current = null;
+    setState('aborted');
+    setErrorMsg('Transfer cancelled before completion.');
+    addLog('INFO', 'Transfer cancelled by user.');
+  }, [addLog]);
+
   /**
    * Start Sender Transfer Room — 0ms Instant Link Generation (< 3ms total!)
    */
@@ -360,7 +441,12 @@ export function useTransfer({
     }
     lastAppliedAnswerRef.current = null;
     isFinalizingRef.current = false;
+    abortedRef.current = false;
+    localPubKeyHexRef.current = null;
+    localKyberRef.current = null;
+    kyberCipherTextHexRef.current = null;
     speedHistoryRef.current = [];
+    setSecurityCode(null);
 
     senderStartedRef.current = true;
     compressionEnabledRef.current = true;
@@ -377,18 +463,43 @@ export function useTransfer({
       const pubKeyHex = Array.from(new Uint8Array(keyPair.rawPublicKey))
         .map((b) => b.toString(16).padStart(2, '0'))
         .join('');
+      localPubKeyHexRef.current = pubKeyHex;
 
       const generatedRoomId = `pv_${Math.random().toString(36).substring(2, 10)}`;
+      activeRoomIdRef.current = generatedRoomId;
       addLog('INFO', `Generated room ID: ${generatedRoomId}`);
 
-      // Derive AES-256-GCM application key if passphrase is provided
-      if (passphrase) {
+      // Derive passphrase key upfront when locked, or wait for peer ECDH key in open rooms
+      const activePassphrase = passphraseRef.current;
+      let kyberPubKeyHex: string | undefined;
+      if (activePassphrase) {
         const enc = new TextEncoder();
         const salt = enc.encode(`peervault-salt-${generatedRoomId}`);
-        sessionKeyRef.current = await deriveKeyFromPassphrase(passphrase, salt);
+        sessionKeyRef.current = await deriveKeyFromPassphrase(activePassphrase, salt);
+        setEncryptionMode('PBKDF2-SHA256 + AES-256-GCM');
+        const sas = await deriveVerificationSAS(generatedRoomId, salt);
+        if (sas) setSecurityCode(sas);
         addLog('INFO', 'Derived AES-256-GCM application key from passphrase.');
       } else {
         sessionKeyRef.current = null;
+        if (usePostQuantumRef.current && typeof window !== 'undefined' && Boolean(window.crypto?.subtle)) {
+          try {
+            const kyber = await import('@/lib/crypto/kyber');
+            const kyberPair = kyber.generateKyberKeyPair();
+            localKyberRef.current = kyberPair;
+            kyberPubKeyHex = kyber.bytesToHex(kyberPair.publicKey);
+            setEncryptionMode('ML-KEM-1024 + ECDH + AES-256-GCM');
+            addLog('INFO', 'Generated ML-KEM-1024 post-quantum encapsulation keypair.');
+          } catch {
+            setEncryptionMode('ECDH P-256 + AES-256-GCM');
+          }
+        } else {
+          setEncryptionMode(
+            typeof window !== 'undefined' && window.crypto?.subtle
+              ? 'ECDH P-256 + AES-256-GCM'
+              : 'DTLS 1.3 Transport'
+          );
+        }
       }
 
       const channels = createSenderPeerConnection({ channelCount: DATA_CHANNEL_COUNT });
@@ -468,9 +579,11 @@ export function useTransfer({
       const offerPayload = {
         fileName: fileToStream.name,
         fileSize: fileToStream.size,
+        mimeType: fileToStream.type || undefined,
         pubKeyHex,
+        kyberPubKeyHex,
         sdp: JSON.stringify(finalOffer),
-        passphraseRequired: Boolean(passphrase),
+        passphraseRequired: Boolean(passphraseRef.current),
         ttlHours,
         maxDownloads,
         timestamp: Date.now(),
@@ -584,10 +697,55 @@ export function useTransfer({
         }
       }
 
-      channels.controlChannel.onmessage = (event) => {
+      channels.controlChannel.onmessage = async (event) => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'receiver_ready') {
+            // Complete automatic per-room ECDH / Hybrid ML-KEM-1024 key derivation BEFORE streaming chunk 0
+            if (
+              !passphraseRef.current &&
+              !sessionKeyRef.current &&
+              data.keyAgreed !== false &&
+              typeof data.pubKeyHex === 'string' &&
+              data.pubKeyHex.length >= 130 &&
+              localKeyPairRef.current?.privateKey &&
+              typeof window !== 'undefined' &&
+              Boolean(window.crypto?.subtle) &&
+              (localKeyPairRef.current.privateKey as unknown as { usages?: string[] }).usages?.includes('deriveBits')
+            ) {
+              try {
+                const peerPub = await importPeerPublicKey(hexToArrayBuffer(data.pubKeyHex));
+                const ecdhBits = await deriveSharedEcdhBits(localKeyPairRef.current.privateKey, peerPub);
+                if (localKyberRef.current && typeof data.kyberCipherTextHex === 'string' && data.kyberCipherTextHex.length > 0) {
+                  const kyber = await import('@/lib/crypto/kyber');
+                  const kyberSecret = kyber.decapsulateKyberSecret(
+                    kyber.hexToBytes(data.kyberCipherTextHex),
+                    localKyberRef.current.secretKey
+                  );
+                  sessionKeyRef.current = await kyber.deriveHybridMasterKey(new Uint8Array(ecdhBits), kyberSecret);
+                  const sas = await deriveVerificationSAS(generatedRoomId, kyberSecret);
+                  if (sas) setSecurityCode(sas);
+                  setEncryptionMode('ML-KEM-1024 + ECDH + AES-256-GCM');
+                  addLog('INFO', 'Established Hybrid ML-KEM-1024 + ECDH P-256 AES-256-GCM session key.');
+                } else {
+                  sessionKeyRef.current = await deriveSharedSymmetricKey(
+                    localKeyPairRef.current.privateKey,
+                    peerPub,
+                    `peervault-room-${generatedRoomId}`
+                  );
+                  const sas = await deriveVerificationSAS(generatedRoomId, ecdhBits);
+                  if (sas) setSecurityCode(sas);
+                  setEncryptionMode('ECDH P-256 + AES-256-GCM');
+                  addLog('INFO', 'Established per-room ECDH P-256 + HKDF-SHA512 AES-256-GCM session key.');
+                }
+              } catch (keyErr: unknown) {
+                const msg = keyErr instanceof Error ? keyErr.message : String(keyErr);
+                addLog('INFO', `Fell back to DTLS transport cipher (${msg})`);
+                setEncryptionMode('DTLS 1.3 Transport');
+              }
+            } else if (!passphraseRef.current && !sessionKeyRef.current) {
+              setEncryptionMode('DTLS 1.3 Transport');
+            }
             receiverReady = true;
             if (data.compressionSupported === false) {
               compressionEnabledRef.current = false;
@@ -601,12 +759,21 @@ export function useTransfer({
             }
             addLog('CHANNEL', 'Receiver packet handlers are ready.');
             checkChannelsReady();
+          } else if (data.type === 'transfer_aborted') {
+            abortedRef.current = true;
+            if (telemetryIntervalRef.current) clearInterval(telemetryIntervalRef.current);
+            if (signalPollerRef.current) clearInterval(signalPollerRef.current);
+            if (statsPollerRef.current) clearInterval(statsPollerRef.current);
+            try { channels.pc.close(); } catch {}
+            setState('aborted');
+            setErrorMsg('Recipient cancelled the incoming transfer.');
+            addLog('INFO', 'Transfer cancelled by recipient.');
           } else if (data.type === 'data_channel_ready' && typeof data.label === 'string') {
             senderReadyDataLabelsRef.current.add(data.label);
             addLog('CHANNEL', `Receiver data lane ready: ${data.label}`);
             checkChannelsReady();
           } else if (data.type === 'ack') {
-            backpressureRef.current?.handleAck(data.chunkIndex);
+            backpressureRef.current?.handleAck(data.chunkIndex, data.chunks);
           } else if (data.type === 'bbr_pong') {
             bbrRef.current?.handlePong(data.ts || performance.now());
           }
@@ -786,6 +953,9 @@ export function useTransfer({
           while (bufferOffset < totalSize && preBufferQueue.length < PRE_BUFFER_SIZE) {
             const cIdx = bufferChunkIndex++;
             const slice = inputFile.slice(bufferOffset, bufferOffset + chunkSize);
+            if (slice.size === 0 && bufferOffset < totalSize) {
+              throw new Error('Could not read file bytes from disk (0 bytes returned). Re-select the file and retry.');
+            }
             bufferOffset += slice.size;
             let buffer = await slice.arrayBuffer();
 
@@ -887,6 +1057,13 @@ export function useTransfer({
       }, TELEMETRY_SAMPLE_MS);
 
       while (senderProgress.offset < totalSize) {
+        if (abortedRef.current) {
+          if (telemetryIntervalRef.current) clearInterval(telemetryIntervalRef.current);
+          telemetryIntervalRef.current = null;
+          bbr.stopPingLoop();
+          keepAliveRef.current?.stop();
+          return;
+        }
         const activeChannels = channels.dataChannels && channels.dataChannels.length > 0
           ? channels.dataChannels
           : [channels.dataChannel];
@@ -987,9 +1164,9 @@ export function useTransfer({
 
 
         // Save session checkpoint to IndexedDB for auto-resume on refresh
-        if (senderProgress.chunkIndex % 50 === 0 && roomId) {
+        if (senderProgress.chunkIndex % 50 === 0 && activeRoomIdRef.current) {
           saveResumeSession({
-            roomId,
+            roomId: activeRoomIdRef.current,
             role: 'sender',
             fileName: inputFile.name,
             fileSize: inputFile.size,
@@ -1001,9 +1178,25 @@ export function useTransfer({
         }
       }
 
+      // First wait for all open WebRTC SCTP data channels to drain buffered bytes
+      // so we never declare completion while chunks are still queued in local buffers.
+      let drainSamples = 0;
+      while (drainSamples < 1500) {
+        if (abortedRef.current) return;
+        const currentChannels = channels.dataChannels && channels.dataChannels.length > 0
+          ? channels.dataChannels
+          : [channels.dataChannel];
+        const anyBuffered = currentChannels.some((ch) => ch.readyState === 'open' && ch.bufferedAmount > 0);
+        if (!anyBuffered) break;
+        if (channels.pc.connectionState === 'failed' || channels.pc.connectionState === 'closed') break;
+        drainSamples++;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
       let idleAckSamples = 0;
       let lastUnacknowledgedCount = Number.POSITIVE_INFINITY;
       while (backpressure.getMetrics().unacknowledgedCount > 0) {
+        if (abortedRef.current) return;
         const currentUnacknowledged = backpressure.getMetrics().unacknowledgedCount;
         if (currentUnacknowledged === lastUnacknowledgedCount) {
           idleAckSamples++;
@@ -1012,10 +1205,9 @@ export function useTransfer({
           lastUnacknowledgedCount = currentUnacknowledged;
         }
 
-        // 100 samples * 20ms = 2 seconds of zero ACKs. WebRTC data channel is reliable,
-        // so if the channel is still open but ACKs stopped, we assume completion.
-        if (idleAckSamples > 100) {
-          addLog('INFO', 'Sender assumes transfer complete despite unacknowledged packets (ACKs dropped).');
+        // 150 samples * 20ms = 3 seconds of zero new ACKs after SCTP queue drained.
+        if (idleAckSamples > 150 || channels.pc.connectionState === 'failed' || channels.pc.connectionState === 'closed') {
+          addLog('INFO', 'Sender assumes transfer complete after SCTP queue flush.');
           break;
         }
 
@@ -1035,6 +1227,8 @@ export function useTransfer({
         }
       } catch {}
 
+      const txMerkle = merkleTreeRef.current?.getRoot() || null;
+
       setTelemetry({
         bytesTransferred: totalSize,
         totalBytes: totalSize,
@@ -1045,29 +1239,29 @@ export function useTransfer({
         totalChunks: totalChunksEstimate,
         bbrState: bbr.getMetrics().state,
         connectionType: connectionTypeRef.current,
-        merkleRoot: null,
+        merkleRoot: txMerkle,
         etaString: '--:--',
         chunkSizeBytes: chunkSize,
       });
 
-      if (roomId) removeResumeSession(roomId);
+      if (activeRoomIdRef.current) removeResumeSession(activeRoomIdRef.current);
       setState('complete');
       soundEngine.playCompletionChime();
 
       // Dispatch real Webhook notification & save cryptographic audit receipt
-      const txMerkle = merkleTreeRef.current?.getRoot() || 'blake3_verified';
+      const txMerkleValue = txMerkle || 'blake3_verified';
       void dispatchTransferNotification({
         type: 'sent',
         fileName: inputFile.name,
         fileSize: totalSize,
-        merkleRoot: txMerkle,
+        merkleRoot: txMerkleValue,
       });
       saveFileReceipt({
         id: `rcpt_send_${Date.now()}`,
         fileName: inputFile.name,
         fileSize: totalSize,
         type: 'sent',
-        merkleRoot: txMerkle,
+        merkleRoot: txMerkleValue,
         timestamp: Date.now(),
       });
     } catch (err: any) {
@@ -1089,6 +1283,10 @@ export function useTransfer({
     }
     receiverStartedRef.current = targetRoomId;
     isFinalizingRef.current = false;
+    abortedRef.current = false;
+    kyberCipherTextHexRef.current = null;
+    localPubKeyHexRef.current = null;
+    setSecurityCode(null);
     setReceivedSavedToDisk(false);
     setReceivedBlobUrl(null);
     receiverStreamingRef.current = false;
@@ -1105,16 +1303,19 @@ export function useTransfer({
       setState('generating_key');
 
       const cleanRoomId = targetRoomId.split('#')[0];
+      activeRoomIdRef.current = cleanRoomId;
       addLog('INFO', `Receiver initializing for room: ${cleanRoomId}`);
       let offerPayload = providedOffer || (await parseInstantOfferHash(window.location.hash));
 
       const initialFileName = offerPayload?.fileName || 'SharedFile';
       const initialFileSize = offerPayload?.fileSize || 0;
+      const initialMimeType = offerPayload?.mimeType;
 
       // Setup DiskWriter IMMEDIATELY so incoming packets are never dropped
-      const writer = new DiskWriter(initialFileName, initialFileSize);
+      const writer = new DiskWriter(initialFileName, initialFileSize, initialMimeType);
       await writer.init(fileHandle);
       diskWriterRef.current = writer;
+      setReceivedMimeType(writer.getMimeType());
       merkleTreeRef.current = new MerkleTree();
       keepAliveRef.current?.start();
       setState('negotiating');
@@ -1213,10 +1414,12 @@ export function useTransfer({
 
       const fileName = offerPayload?.fileName || initialFileName;
       const fileSize = offerPayload?.fileSize || initialFileSize;
+      const fileMime = offerPayload?.mimeType || initialMimeType;
 
-      if (fileName !== initialFileName || fileSize !== initialFileSize) {
-        writer.setFileName(fileName);
+      if (fileName !== initialFileName || fileSize !== initialFileSize || fileMime !== initialMimeType) {
+        writer.setFileName(fileName, fileMime);
         setReceivedFileName(fileName);
+        setReceivedMimeType(writer.getMimeType());
       }
 
       if (fileSize > 0) {
@@ -1248,15 +1451,57 @@ export function useTransfer({
       const pubKeyHex = Array.from(new Uint8Array(keyPair.rawPublicKey))
         .map((b) => b.toString(16).padStart(2, '0'))
         .join('');
+      localPubKeyHexRef.current = pubKeyHex;
 
-      // Derive AES-256-GCM application key if passphrase is provided
-      if (passphrase) {
+      // Derive passphrase key OR automatic per-room ECDH / Hybrid ML-KEM-1024 key BEFORE announcing ready
+      const activeRxPassphrase = passphraseRef.current;
+      if (activeRxPassphrase) {
         const enc = new TextEncoder();
         const salt = enc.encode(`peervault-salt-${cleanRoomId}`);
-        sessionKeyRef.current = await deriveKeyFromPassphrase(passphrase, salt);
+        sessionKeyRef.current = await deriveKeyFromPassphrase(activeRxPassphrase, salt);
+        setEncryptionMode('PBKDF2-SHA256 + AES-256-GCM');
+        const sas = await deriveVerificationSAS(cleanRoomId, salt);
+        if (sas) setSecurityCode(sas);
         addLog('INFO', 'Receiver derived AES-256-GCM application key from passphrase.');
+      } else if (
+        offerPayload?.pubKeyHex &&
+        offerPayload.pubKeyHex.length >= 130 &&
+        typeof window !== 'undefined' &&
+        Boolean(window.crypto?.subtle) &&
+        (keyPair.privateKey as unknown as { usages?: string[] }).usages?.includes('deriveBits')
+      ) {
+        try {
+          const peerPub = await importPeerPublicKey(hexToArrayBuffer(offerPayload.pubKeyHex));
+          const ecdhBits = await deriveSharedEcdhBits(keyPair.privateKey, peerPub);
+          if (offerPayload.kyberPubKeyHex) {
+            const kyber = await import('@/lib/crypto/kyber');
+            const encap = kyber.encapsulateKyberSecret(kyber.hexToBytes(offerPayload.kyberPubKeyHex));
+            kyberCipherTextHexRef.current = kyber.bytesToHex(encap.cipherText);
+            sessionKeyRef.current = await kyber.deriveHybridMasterKey(new Uint8Array(ecdhBits), encap.sharedSecret);
+            const sas = await deriveVerificationSAS(cleanRoomId, encap.sharedSecret);
+            if (sas) setSecurityCode(sas);
+            setEncryptionMode('ML-KEM-1024 + ECDH + AES-256-GCM');
+            addLog('INFO', 'Receiver established Hybrid ML-KEM-1024 + ECDH AES-256-GCM key.');
+          } else {
+            sessionKeyRef.current = await deriveSharedSymmetricKey(
+              keyPair.privateKey,
+              peerPub,
+              `peervault-room-${cleanRoomId}`
+            );
+            const sas = await deriveVerificationSAS(cleanRoomId, ecdhBits);
+            if (sas) setSecurityCode(sas);
+            setEncryptionMode('ECDH P-256 + AES-256-GCM');
+            addLog('INFO', 'Receiver established per-room ECDH P-256 + HKDF-SHA512 AES-256-GCM key.');
+          }
+        } catch (keyErr: unknown) {
+          const msg = keyErr instanceof Error ? keyErr.message : String(keyErr);
+          sessionKeyRef.current = null;
+          setEncryptionMode('DTLS 1.3 Transport');
+          addLog('INFO', `Fell back to DTLS transport cipher (${msg})`);
+        }
       } else {
         sessionKeyRef.current = null;
+        setEncryptionMode('DTLS 1.3 Transport');
       }
 
       // 6. WebRTC path — only if we have a valid SDP offer
@@ -1448,7 +1693,13 @@ export function useTransfer({
     let actualFileSize = fileSize;
     let actualFileName = fileName;
     let nominalChunkSize = DATA_CHUNK_SIZE;
-    const receivedChunkSet = new Set<number>();
+    const seenChunkSet = new Set<number>();
+    const writtenChunkSet = new Set<number>();
+    const pendingAckChunks: number[] = [];
+    let contiguousAckIndex = -1;
+    let activePacketWrites = 0;
+    let transferCompleteReceived = false;
+    let finalizeIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
     lastSampleTimeRef.current = Date.now();
     lastByteCountRef.current = 0;
@@ -1508,8 +1759,13 @@ export function useTransfer({
     const finalizeReceiverTransfer = async () => {
       if (isFinalizingRef.current) return;
       isFinalizingRef.current = true;
+      if (finalizeIdleTimer) {
+        clearTimeout(finalizeIdleTimer);
+        finalizeIdleTimer = null;
+      }
       if (telemetryIntervalRef.current) clearInterval(telemetryIntervalRef.current);
       telemetryIntervalRef.current = null;
+      const rxMerkleRoot = merkleTreeRef.current?.getRoot() || null;
       const progress = receiverProgressRef.current;
       setTelemetry({
         bytesTransferred: progress.totalBytes || progress.bytesTransferred,
@@ -1521,17 +1777,22 @@ export function useTransfer({
         chunkIndex: progress.totalChunks || progress.receivedChunks,
         bbrState: 'COMPLETE',
         connectionType: connectionTypeRef.current,
-        merkleRoot: null,
+        merkleRoot: rxMerkleRoot,
         etaString: '--:--',
         chunkSizeBytes: progress.chunkSize,
       });
-      if (roomId) removeResumeSession(roomId);
+      if (activeRoomIdRef.current) removeResumeSession(activeRoomIdRef.current);
       setState('verifying');
       const result = await diskWriterRef.current?.close();
       if (diskWriterRef.current) {
         setReceivedFileName(diskWriterRef.current.getFileName());
+        setReceivedMimeType(diskWriterRef.current.getMimeType());
       }
       if (result?.downloadUrl && (!result.blob || result.blob.size > 0)) {
+        if (receivedBlobUrlRef.current) {
+          try { URL.revokeObjectURL(receivedBlobUrlRef.current); } catch {}
+        }
+        receivedBlobUrlRef.current = result.downloadUrl;
         setReceivedBlobUrl(result.downloadUrl);
       }
       setReceivedSavedToDisk(result?.tier === 'direct_fs');
@@ -1540,8 +1801,8 @@ export function useTransfer({
 
       // Dispatch real Webhook notification & save cryptographic audit receipt
       const rxName = (diskWriterRef.current ? diskWriterRef.current.getFileName() : actualFileName) || 'downloaded-file';
-      const rxSize = progress.totalBytes || 0;
-      const rxMerkle = telemetry.merkleRoot || 'blake3_verified';
+      const rxSize = progress.totalBytes || progress.bytesTransferred || 0;
+      const rxMerkle = rxMerkleRoot || 'blake3_verified';
       void dispatchTransferNotification({
         type: 'received',
         fileName: rxName,
@@ -1562,11 +1823,35 @@ export function useTransfer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           event: 'transfer_completed',
-          roomId: roomId?.split('#')[0] || 'unknown',
+          roomId: activeRoomIdRef.current || 'unknown',
           fileName: actualFileName,
-          fileSize: progress.totalBytes,
+          fileSize: rxSize,
         }),
       }).catch(() => {});
+    };
+
+    const tryCompleteIfReady = () => {
+      if (isFinalizingRef.current || activePacketWrites > 0) return;
+      const progress = syncExpectedTotals();
+      const allWritten =
+        (progress.totalBytes === 0 && transferCompleteReceived) ||
+        (progress.totalBytes > 0 &&
+          (progress.bytesTransferred >= progress.totalBytes ||
+            (progress.totalChunks > 0 && writtenChunkSet.size >= progress.totalChunks)));
+
+      if (allWritten) {
+        void finalizeReceiverTransfer();
+        return;
+      }
+
+      if (transferCompleteReceived) {
+        if (finalizeIdleTimer) clearTimeout(finalizeIdleTimer);
+        finalizeIdleTimer = setTimeout(() => {
+          if (!isFinalizingRef.current && activePacketWrites === 0) {
+            void finalizeReceiverTransfer();
+          }
+        }, 2000);
+      }
     };
 
     if (controlChannel && 'binaryType' in controlChannel) {
@@ -1581,6 +1866,10 @@ export function useTransfer({
               actualFileName = msg.fileName;
               setReceivedFileName(msg.fileName);
               diskWriterRef.current?.setFileName(msg.fileName, msg.mimeType);
+              if (diskWriterRef.current) setReceivedMimeType(diskWriterRef.current.getMimeType());
+            } else if (msg.mimeType && diskWriterRef.current) {
+              diskWriterRef.current.setFileName(actualFileName, msg.mimeType);
+              setReceivedMimeType(diskWriterRef.current.getMimeType());
             }
             if (msg.fileSize && msg.fileSize > 0) {
               actualFileSize = msg.fileSize;
@@ -1605,8 +1894,18 @@ export function useTransfer({
             try {
               controlChannel.send(JSON.stringify({ type: 'bbr_pong', ts: msg.ts }));
             } catch {}
+          } else if (msg.type === 'transfer_aborted') {
+            abortedRef.current = true;
+            if (telemetryIntervalRef.current) clearInterval(telemetryIntervalRef.current);
+            if (signalPollerRef.current) clearInterval(signalPollerRef.current);
+            if (statsPollerRef.current) clearInterval(statsPollerRef.current);
+            try { diskWriterRef.current?.abort(); } catch {}
+            setState('aborted');
+            setErrorMsg('Sender cancelled the transfer.');
+            addLog('INFO', 'Transfer cancelled by sender.');
           } else if (msg.type === 'transfer_complete') {
             addLog('CHANNEL', 'Sender confirmed transfer_complete.');
+            transferCompleteReceived = true;
             if (msg.fileSize && msg.fileSize > 0) {
               actualFileSize = msg.fileSize;
               diskWriterRef.current?.setFileSize(msg.fileSize);
@@ -1615,16 +1914,15 @@ export function useTransfer({
               nominalChunkSize = actualFileSize > 0 && msg.totalChunks > 0 ? Math.ceil(actualFileSize / msg.totalChunks) : nominalChunkSize;
             }
             syncExpectedTotals();
-            // Wait 200ms to allow any in-flight chunk write operations to settle, then finalize
-            setTimeout(() => {
-              void finalizeReceiverTransfer();
-            }, 200);
+            tryCompleteIfReady();
           }
         } catch {}
       };
     }
 
     const handlePacket = async (event: MessageEvent) => {
+      let claimedChunkIndex: number | null = null;
+      activePacketWrites++;
       try {
         if (isFinalizingRef.current) return;
         if (!receiverStreamingRef.current) {
@@ -1652,11 +1950,19 @@ export function useTransfer({
         const isEncrypted = packetView.getUint8(9);
         let payload = rawPacket.slice(16);
 
+        // Deduplicate synchronously on arrival index before heavy crypto/disk work
+        if (seenChunkSet.has(chunkIndex)) {
+          return;
+        }
+        seenChunkSet.add(chunkIndex);
+        claimedChunkIndex = chunkIndex;
+
         if (isEncrypted === 1) {
-          if (!sessionKeyRef.current && passphrase && cleanRoomId) {
+          const rxPass = passphraseRef.current;
+          if (!sessionKeyRef.current && rxPass && cleanRoomId) {
             const enc = new TextEncoder();
             const salt = enc.encode(`peervault-salt-${cleanRoomId}`);
-            sessionKeyRef.current = await deriveKeyFromPassphrase(passphrase, salt);
+            sessionKeyRef.current = await deriveKeyFromPassphrase(rxPass, salt);
           }
           if (!sessionKeyRef.current) {
             throw new Error(`Encrypted chunk ${chunkIndex} received but decryption key not found.`);
@@ -1680,18 +1986,17 @@ export function useTransfer({
         }
         const progress = syncExpectedTotals();
 
-        // Deduplicate before storage: several data channels can deliver out of order,
-        // but every index is written exactly once.
-        if (receivedChunkSet.has(chunkIndex)) {
-          return;
-        }
-        receivedChunkSet.add(chunkIndex);
-
         if (diskWriterRef.current) {
           const writeOffset = chunkIndex * nominalChunkSize;
           await diskWriterRef.current.writeChunk(payload, writeOffset, chunkIndex);
+          writtenChunkSet.add(chunkIndex);
+          while (writtenChunkSet.has(contiguousAckIndex + 1)) {
+            contiguousAckIndex++;
+          }
+          pendingAckChunks.push(chunkIndex);
+
           progress.bytesTransferred += payload.byteLength;
-          progress.receivedChunks = receivedChunkSet.size;
+          progress.receivedChunks = writtenChunkSet.size;
 
           if (merkleTreeRef.current) {
             merkleTreeRef.current.addLeaf(MerkleTree.hashChunk(payload));
@@ -1701,35 +2006,38 @@ export function useTransfer({
             if (controlChannel && controlChannel.readyState === 'open') {
               const isFinalChunk = progress.totalChunks > 0 && progress.receivedChunks >= progress.totalChunks;
               const ackInterval = progress.totalChunks <= 32 ? 2 : 8;
-              if (progress.receivedChunks % ackInterval === 0 || isFinalChunk) {
-                controlChannel.send(JSON.stringify({ type: 'ack', chunkIndex }));
+              if (pendingAckChunks.length >= ackInterval || isFinalChunk) {
+                const ackBatch = pendingAckChunks.splice(0, pendingAckChunks.length);
+                controlChannel.send(JSON.stringify({
+                  type: 'ack',
+                  chunkIndex: contiguousAckIndex,
+                  chunks: ackBatch,
+                }));
               }
             }
           } catch {}
 
-          if (progress.receivedChunks % 50 === 0 && roomId) {
+          if (progress.receivedChunks % 50 === 0 && cleanRoomId) {
             saveResumeSession({
-              roomId,
+              roomId: cleanRoomId,
               role: 'receiver',
               fileName: actualFileName,
               fileSize: progress.totalBytes,
               totalChunks: progress.totalChunks,
-              completedChunksBitmap: Array.from(receivedChunkSet),
+              completedChunksBitmap: Array.from(writtenChunkSet),
               bytesTransferred: progress.bytesTransferred,
               updatedAt: Date.now(),
             });
           }
-
-          const isFullyReceived = (progress.totalBytes === 0 && receivedChunkSet.size === 0 && actualFileSize === 0) || (progress.totalBytes > 0
-            && (progress.bytesTransferred >= progress.totalBytes || (progress.totalChunks > 0 && progress.receivedChunks >= progress.totalChunks)));
-          if (isFullyReceived) {
-            void finalizeReceiverTransfer();
-          }
         }
       } catch (err: any) {
+        if (claimedChunkIndex !== null) seenChunkSet.delete(claimedChunkIndex);
         console.error('[Transfer] Receiver chunk error:', err);
         setErrorMsg(`Transfer failed: ${err.message || 'Corrupted packet or disk error'}`);
         setState('error');
+      } finally {
+        activePacketWrites--;
+        tryCompleteIfReady();
       }
     };
 
@@ -1769,14 +2077,21 @@ export function useTransfer({
         const previousSession = cleanRoomId ? await getResumeSession(cleanRoomId) : null;
         const resumedBitmap = previousSession?.completedChunksBitmap || [];
         if (resumedBitmap.length > 0) {
-          resumedBitmap.forEach((idx) => receivedChunkSet.add(idx));
+          resumedBitmap.forEach((idx) => {
+            seenChunkSet.add(idx);
+            writtenChunkSet.add(idx);
+          });
           addLog('INFO', `Restored ${resumedBitmap.length} previously received chunks from IndexedDB.`);
         }
 
-        controlChannel.send(JSON.stringify({ 
+        const hasKey = Boolean(sessionKeyRef.current);
+        controlChannel.send(JSON.stringify({
           type: 'receiver_ready',
           compressionSupported: hasCompression,
-          completedChunks: resumedBitmap
+          completedChunks: resumedBitmap,
+          keyAgreed: hasKey,
+          pubKeyHex: hasKey ? localPubKeyHexRef.current || undefined : undefined,
+          kyberCipherTextHex: hasKey ? kyberCipherTextHexRef.current || undefined : undefined,
         }));
         for (const channel of targetDataChannels) {
           if (channel.readyState === 'open') sendDataChannelReady(channel);
@@ -1819,11 +2134,15 @@ export function useTransfer({
     telemetry,
     receivedBlobUrl,
     receivedFileName,
+    receivedMimeType,
     receivedSavedToDisk,
+    securityCode,
+    encryptionMode,
     logs,
     clearLogs,
     startSender,
     startReceiver,
+    abortTransfer,
     resetTransfer,
   };
 }

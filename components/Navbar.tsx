@@ -3,10 +3,19 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Lightning, ShareNetwork, Copy, ChartLineUp, LockKey, List, X, SpeakerHigh, SpeakerSimpleSlash, QrCode } from '@phosphor-icons/react';
+import {
+  ShareNetwork,
+  Copy,
+  ChartLineUp,
+  List,
+  X,
+  SpeakerHigh,
+  SpeakerSimpleSlash,
+  QrCode,
+  ArrowUpRight,
+} from '@phosphor-icons/react';
 import { motion, AnimatePresence } from 'motion/react';
 import { soundEngine } from '@/lib/audio/sound-engine';
-import { MagneticButton } from '@/components/MagneticButton';
 import { QRScannerModal } from '@/components/QRScannerModal';
 
 export function Navbar() {
@@ -17,178 +26,155 @@ export function Navbar() {
 
   const isActive = (path: string) => pathname === path;
 
+  const navLinks = [
+    { href: '/send', label: 'Send', icon: <ShareNetwork className="w-3.5 h-3.5" weight="bold" /> },
+    { href: '/clip', label: 'Clipboard', icon: <Copy className="w-3.5 h-3.5" weight="bold" /> },
+    { href: '/dashboard', label: 'Dashboard', icon: <ChartLineUp className="w-3.5 h-3.5" weight="bold" /> },
+  ];
+
   return (
     <>
-      <header className="sticky top-0 z-50 backdrop-blur-md bg-[var(--bg-main)]/80 border-b border-[var(--border-color)]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+      <header className="sticky top-0 z-50 bg-[var(--bg-main)]/92 backdrop-blur-md border-b border-[var(--border-color)]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           
-          {/* Brand Logo */}
-          <Link href="/" className="flex items-center gap-3 group">
-            <div className="w-9 h-9 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] flex items-center justify-center group-hover:border-[var(--accent)] transition-colors shadow-md">
-              <LockKey className="w-5 h-5 text-[var(--accent)]" weight="bold" />
-            </div>
-            <div className="flex flex-col">
-              <span className="font-mono text-base font-bold tracking-tight text-[var(--text-primary)] font-display">
-                PeerVault<span className="text-[var(--accent)]">.io</span>
-              </span>
-              <span className="text-[9px] sm:text-[10px] font-mono text-[var(--text-secondary)] uppercase tracking-wider">
-                Zero-Knowledge P2P
-              </span>
-            </div>
+          {/* Brand Logo — Clean Swiss Hardware Wordmark */}
+          <Link href="/" className="flex items-center gap-2.5 group shrink-0">
+            <span className="w-7 h-7 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] flex items-center justify-center group-hover:border-[var(--accent)] transition-colors">
+              <span className="w-2.5 h-2.5 bg-[var(--accent)] rotate-45 block" />
+            </span>
+            <span className="font-display text-base font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap">
+              PeerVault
+            </span>
+            <span className="hidden sm:inline-block font-mono text-[10px] text-[var(--text-muted)] border border-[var(--border-color)] px-1.5 py-0.5 rounded uppercase">
+              P2P
+            </span>
           </Link>
 
-          {/* Desktop Navigation Links with Sliding Indicator */}
-          <nav className="hidden md:flex items-center gap-1 bg-[var(--bg-surface)] p-1 rounded-lg border border-[var(--border-color)] relative">
-            {[
-              { href: '/send', label: 'Send File', icon: <ShareNetwork className="w-3.5 h-3.5" weight="bold" /> },
-              { href: '/clip', label: 'ClipVault', icon: <Copy className="w-3.5 h-3.5" weight="bold" /> },
-              { href: '/dashboard', label: 'Dashboard', icon: <ChartLineUp className="w-3.5 h-3.5" weight="bold" /> }
-            ].map((item) => {
+          {/* Desktop Navigation — Single clean line */}
+          <nav aria-label="Main Navigation" className="hidden md:flex items-center gap-1">
+            {navLinks.map((item) => {
               const active = isActive(item.href);
               return (
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`relative px-3.5 py-1.5 rounded-md text-xs font-mono transition-colors flex items-center gap-1.5 z-10 ${
-                    active ? 'text-[var(--bg-main)] font-bold' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  className={`relative px-3.5 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-2 whitespace-nowrap ${
+                    active
+                      ? 'text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {active && (
                     <motion.span
-                      layoutId="activeNavIndicator"
-                      className="absolute inset-0 bg-[var(--accent)] rounded-md -z-10 shadow"
-                      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+                      layoutId="navActiveBar"
+                      className="absolute inset-0 rounded-md bg-[var(--bg-surface)] border border-[var(--border-strong)] -z-10"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
                     />
                   )}
-                  {item.icon}
+                  <span className={active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}>
+                    {item.icon}
+                  </span>
                   <span>{item.label}</span>
                 </Link>
               );
             })}
           </nav>
 
-          {/* Action Controls */}
-          <div className="flex items-center gap-2.5">
+          {/* Right Action Controls */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => {
-                setIsMuted(soundEngine.toggleMute());
-              }}
-              className="p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--accent)] transition-colors cursor-pointer shadow"
-              title={isMuted ? 'Unmute Audio Feedback' : 'Mute Audio Feedback'}
+              type="button"
+              onClick={() => setIsMuted(soundEngine.toggleMute())}
+              className="p-2 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+              title={isMuted ? 'Unmute UI Sound' : 'Mute UI Sound'}
+              aria-label={isMuted ? 'Unmute audio feedback' : 'Mute audio feedback'}
             >
-              {isMuted ? <SpeakerSimpleSlash className="w-4 h-4 text-red-400" /> : <SpeakerHigh className="w-4 h-4 text-[var(--accent)]" />}
+              {isMuted ? (
+                <SpeakerSimpleSlash className="w-4 h-4 text-[var(--error)]" />
+              ) : (
+                <SpeakerHigh className="w-4 h-4" />
+              )}
             </button>
 
-            {/* Mobile/Desktop QR Code Scanner Trigger */}
             <button
+              type="button"
               onClick={() => {
                 soundEngine.playHoverClick();
                 setIsScannerOpen(true);
               }}
-              className="p-2 sm:px-3 sm:py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--accent)] hover:bg-[var(--accent)]/10 transition-colors cursor-pointer shadow flex items-center gap-1.5 font-mono text-xs font-bold"
+              className="px-3 py-2 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-medium whitespace-nowrap"
               title="Scan PeerVault QR Code"
               aria-label="Scan PeerVault QR Code"
             >
-              <QrCode className="w-4 h-4 text-[var(--accent)] font-bold" />
-              <span className="hidden lg:inline text-[var(--text-primary)]">Scan QR</span>
+              <QrCode className="w-4 h-4 text-[var(--accent)]" weight="bold" />
+              <span className="hidden sm:inline">Scan QR</span>
             </button>
 
-            <MagneticButton>
-              <Link
-                href="/send"
-                className="hidden sm:flex px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--bg-main)] font-mono text-xs font-bold hover:opacity-90 transition-opacity glow-amber items-center gap-1.5 cursor-pointer shadow-md"
-              >
-                <Lightning className="w-4 h-4" weight="fill" />
-                Quick Send
-              </Link>
-            </MagneticButton>
+            <Link
+              href="/send"
+              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+            >
+              <span>Send File</span>
+              <ArrowUpRight className="w-3.5 h-3.5" weight="bold" />
+            </Link>
 
-            {/* Mobile Hamburger Trigger */}
             <button
+              type="button"
               onClick={() => {
                 soundEngine.playHoverClick();
                 setMobileOpen(!mobileOpen);
               }}
-              className="md:hidden p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] cursor-pointer shadow"
+              className="md:hidden p-2 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-primary)] cursor-pointer"
               aria-label="Toggle Navigation Menu"
             >
-              {mobileOpen ? <X className="w-5 h-5 text-[var(--accent)]" /> : <List className="w-5 h-5" />}
+              {mobileOpen ? <X className="w-5 h-5" /> : <List className="w-5 h-5" />}
             </button>
           </div>
         </div>
 
-        {/* Mobile Navigation Drawer */}
+        {/* Mobile Drawer */}
         <AnimatePresence>
           {mobileOpen && (
             <motion.div
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: 'auto' }}
               exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.25 }}
-              className="md:hidden border-b border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-5 space-y-3 font-mono text-xs overflow-hidden shadow-2xl"
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="md:hidden border-t border-[var(--border-color)] bg-[var(--bg-surface)] overflow-hidden"
             >
-              <button
-                onClick={() => {
-                  setMobileOpen(false);
-                  soundEngine.playHoverClick();
-                  setIsScannerOpen(true);
-                }}
-                className="w-full flex items-center justify-between p-3 rounded-xl border bg-[var(--bg-main)] border-[var(--border-color)] text-[var(--accent)] font-bold hover:border-[var(--accent)] transition-all cursor-pointer text-left"
-              >
-                <span className="flex items-center gap-2.5">
-                  <QrCode className="w-4 h-4 text-[var(--accent)]" weight="bold" />
-                  Scan PeerVault QR
-                </span>
-                <span className="text-[10px] uppercase tracking-wider text-[var(--success)] bg-[var(--success)]/10 px-2 py-0.5 rounded-full border border-[var(--success)]/30">
-                  Instant Pair
-                </span>
-              </button>
+              <div className="px-4 py-4 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    soundEngine.playHoverClick();
+                    setIsScannerOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-inset)] text-[var(--text-primary)] text-sm font-medium cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <QrCode className="w-4 h-4 text-[var(--accent)]" weight="bold" />
+                    Scan PeerVault QR
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--text-secondary)] uppercase">Pair</span>
+                </button>
 
-              <Link
-                href="/send"
-                onClick={() => setMobileOpen(false)}
-                className={`flex items-center justify-between p-3 rounded-xl border transition-all ${
-                  isActive('/send')
-                    ? 'bg-[var(--accent)] text-[var(--bg-main)] font-bold border-[var(--accent)]'
-                    : 'bg-[var(--bg-main)] border-[var(--border-color)] text-[var(--text-primary)] font-semibold'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <ShareNetwork className="w-4 h-4" weight="bold" />
-                  Send File / Folder
-                </span>
-                <Lightning className="w-4 h-4" weight="fill" />
-              </Link>
-
-              <Link
-                href="/clip"
-                onClick={() => setMobileOpen(false)}
-                className={`flex items-center justify-between p-3 rounded-xl border transition-all ${
-                  isActive('/clip')
-                    ? 'bg-[var(--accent)] text-[var(--bg-main)] font-bold border-[var(--accent)]'
-                    : 'bg-[var(--bg-main)] border-[var(--border-color)] text-[var(--text-primary)] font-semibold'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Copy className="w-4 h-4" weight="bold" />
-                  ClipVault Clipboard
-                </span>
-              </Link>
-
-              <Link
-                href="/dashboard"
-                onClick={() => setMobileOpen(false)}
-                className={`flex items-center justify-between p-3 rounded-xl border transition-all ${
-                  isActive('/dashboard')
-                    ? 'bg-[var(--accent)] text-[var(--bg-main)] font-bold border-[var(--accent)]'
-                    : 'bg-[var(--bg-main)] border-[var(--border-color)] text-[var(--text-primary)] font-semibold'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <ChartLineUp className="w-4 h-4" weight="bold" />
-                  My Transfer Dashboard
-                </span>
-              </Link>
+                {navLinks.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileOpen(false)}
+                    className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-md border text-sm font-medium transition-colors ${
+                      isActive(item.href)
+                        ? 'bg-[var(--accent)] text-[#0B0B0D] font-semibold border-[var(--accent)]'
+                        : 'bg-[var(--bg-inset)] border-[var(--border-color)] text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </Link>
+                ))}
+              </div>
             </motion.div>
           )}
         </AnimatePresence>

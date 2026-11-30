@@ -13,7 +13,8 @@ export interface ZipProgressCallback {
 export async function archiveFilesToZip(
   files: File[],
   onProgress?: ZipProgressCallback,
-  customZipName?: string
+  customZipName?: string,
+  compress: boolean = true
 ): Promise<File> {
   if (!files || files.length === 0) throw new Error('No files provided for archiving.');
   const zip = new JSZip();
@@ -31,17 +32,22 @@ export async function archiveFilesToZip(
     zip.file(relativePath, file);
   }
 
-  // Generate lossless ZIP Blob with DEFLATE compression level 6
+  // Generate lossless ZIP Blob (STORE for 0s zero-wait batching, DEFLATE when compressed requested)
   const zipBlob = await zip.generateAsync(
-    {
-      type: 'blob',
-      compression: 'DEFLATE',
-      compressionOptions: { level: 6 },
-    },
+    compress
+      ? {
+          type: 'blob',
+          compression: 'DEFLATE',
+          compressionOptions: { level: 6 },
+        }
+      : {
+          type: 'blob',
+          compression: 'STORE',
+        },
     (metadata) => {
       if (onProgress) {
         const genPercent = 40 + Math.round(metadata.percent * 0.6);
-        onProgress(genPercent, `Compressing ZIP (${metadata.percent.toFixed(0)}%)...`);
+        onProgress(genPercent, compress ? `Compressing ZIP (${metadata.percent.toFixed(0)}%)...` : `Packaging files (${metadata.percent.toFixed(0)}%)...`);
       }
     }
   );

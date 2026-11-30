@@ -1,70 +1,64 @@
 'use client';
 
 import Link from 'next/link';
-import { ShieldCheck, LockKey } from '@phosphor-icons/react';
+import { ShieldCheck } from '@phosphor-icons/react';
 
 export function Footer() {
   return (
-    <footer className="relative mt-20 bg-[var(--bg-main)]">
-      {/* Premium Aurora Ambient Accent Divider Line */}
-      <div className="h-[1.5px] bg-gradient-to-r from-transparent via-[var(--accent)]/40 to-transparent w-full opacity-80" />
-
+    <footer className="mt-20 border-t border-[var(--border-color)] bg-[var(--bg-inset)]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mb-8">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-8 pb-10">
           
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 font-mono font-bold text-sm text-[var(--text-primary)]">
-              <LockKey className="w-4 h-4 text-[var(--accent)]" weight="bold" />
-              PeerVault.io
+          <div className="md:col-span-5 space-y-3">
+            <div className="flex items-center gap-2.5 font-display font-bold text-base text-[var(--text-primary)]">
+              <span className="w-2.5 h-2.5 bg-[var(--accent)] rotate-45 inline-block" />
+              <span>PeerVault</span>
             </div>
-            <p className="text-xs font-mono text-[var(--text-secondary)] leading-relaxed">
-              Zero-knowledge, direct browser-to-browser P2P file streaming with WebAssembly encryption & zero server storage costs.
+            <p className="text-sm text-[var(--text-secondary)] leading-relaxed max-w-[44ch]">
+              Direct browser-to-browser binary streaming powered by WebRTC DataChannels, AES-256-GCM encryption, and local BLAKE3 verification.
             </p>
           </div>
 
-          <div>
-            <h4 className="font-mono text-xs uppercase tracking-wider text-[var(--text-primary)] mb-3">Core Features</h4>
-            <ul className="space-y-2 text-xs font-mono text-[var(--text-secondary)]">
+          <div className="md:col-span-3 space-y-3">
+            <h4 className="font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">Workspace</h4>
+            <ul className="space-y-2 text-sm text-[var(--text-secondary)]">
               <li>
-                <Link href="/send" className="hover:text-[var(--accent)] transition-colors duration-200">Instant Send</Link>
+                <Link href="/send" className="hover:text-[var(--text-primary)] transition-colors">Send File or Folder</Link>
               </li>
               <li>
-                <Link href="/clip" className="hover:text-[var(--accent)] transition-colors duration-200">Instant Clipboard Sync</Link>
+                <Link href="/clip" className="hover:text-[var(--text-primary)] transition-colors">ClipVault Sync</Link>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[var(--accent)] transition-colors duration-200">My Transfer Dashboard</Link>
+                <Link href="/dashboard" className="hover:text-[var(--text-primary)] transition-colors">Transfer History</Link>
               </li>
               <li>
-                <Link href="/#architecture" className="hover:text-[var(--accent)] transition-colors duration-200">How It Works</Link>
+                <Link href="/#architecture" className="hover:text-[var(--text-primary)] transition-colors">How It Works</Link>
               </li>
             </ul>
           </div>
 
-          <div>
-            <h4 className="font-mono text-xs uppercase tracking-wider text-[var(--text-primary)] mb-3">Security & Attestation</h4>
-            <ul className="space-y-2 text-xs font-mono text-[var(--text-secondary)]">
-              <li className="flex items-center gap-1.5 text-[var(--success)] font-bold">
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)] animate-pulse" />
-                <span className="text-[var(--success)] font-bold">100% Private (E2EE)</span>
+          <div className="md:col-span-4 space-y-3">
+            <h4 className="font-mono text-xs uppercase tracking-wider text-[var(--text-muted)]">Cryptographic Guarantees</h4>
+            <ul className="space-y-2 text-sm text-[var(--text-secondary)]">
+              <li className="flex items-center gap-2 text-[var(--success)] font-medium">
+                <ShieldCheck className="w-4 h-4 shrink-0" weight="bold" />
+                <span>End-to-End Encrypted Streams</span>
               </li>
-              <li className="hover:text-[var(--text-primary)] transition-colors duration-200">AES-256-GCM Hardware Encrypted</li>
-              <li className="hover:text-[var(--text-primary)] transition-colors duration-200">ML-KEM-1024 Post-Quantum Proof</li>
-              <li className="hover:text-[var(--text-primary)] transition-colors duration-200">BLAKE3 Merkle Checksum Verified</li>
+              <li>Zero Cloud File Retention</li>
+              <li>AES-256-GCM + ECDH Session Keys</li>
+              <li>Chunked BLAKE3 Integrity Verification</li>
             </ul>
           </div>
 
         </div>
 
-        <div className="pt-8 border-t border-[var(--border-color)] flex flex-col sm:flex-row items-center justify-between text-xs font-mono text-[var(--text-secondary)] gap-4">
-          <div>
-            © 2026 Hardened PeerVault Systems. 100% Free & Open Source Forever.
-          </div>
-          <div className="flex items-center gap-4">
-            <Link href="/privacy" className="hover:text-[var(--accent)] transition-colors duration-200">
+        <div className="pt-8 border-t border-[var(--border-color)] flex flex-col sm:flex-row items-center justify-between text-xs font-mono text-[var(--text-muted)] gap-4">
+          <span>© 2026 PeerVault. Open Source Direct P2P Protocol.</span>
+          <div className="flex items-center gap-5">
+            <Link href="/privacy" className="hover:text-[var(--text-primary)] transition-colors">
               Privacy Policy
             </Link>
-            <span>•</span>
-            <Link href="/terms" className="hover:text-[var(--accent)] transition-colors duration-200">
+            <Link href="/terms" className="hover:text-[var(--text-primary)] transition-colors">
               Terms of Service
             </Link>
           </div>

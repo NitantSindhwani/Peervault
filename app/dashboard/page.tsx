@@ -3,7 +3,6 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import {
-  ChartLineUp,
   ShieldCheck,
   BellRinging,
   ToggleLeft,
@@ -29,9 +28,9 @@ export default function DashboardPage() {
   const [webhookTestFeedback, setWebhookTestFeedback] = useState<{ success: boolean; msg: string } | null>(null);
   const [receipts, setReceipts] = useState<FileReceipt[]>([]);
 
-  // Load real persisted relay stats & receipts on mount
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window === 'undefined') return;
+    queueMicrotask(() => {
       const enabled = localStorage.getItem('peervault_relay_enabled') === 'true';
       const bytes = parseFloat(localStorage.getItem('peervault_relay_bytes') || '0');
       const peers = parseInt(localStorage.getItem('peervault_relay_peers') || '0', 10);
@@ -42,13 +41,12 @@ export default function DashboardPage() {
       setActiveRelayPeers(peers);
       setWebhookUrl(savedUrl);
       setReceipts(getFileReceipts());
-    }
+    });
   }, []);
 
   const toggleMeshNode = () => {
     const nextState = !meshNodeEnabled;
     setMeshNodeEnabled(nextState);
-
     if (typeof window !== 'undefined') {
       localStorage.setItem('peervault_relay_enabled', String(nextState));
     }
@@ -72,196 +70,203 @@ export default function DashboardPage() {
     const result = await sendTestWebhook(webhookUrl.trim());
     setTestingWebhook(false);
     if (result.success) {
-      setWebhookTestFeedback({ success: true, msg: '✓ Test notification delivered to Discord/Slack!' });
+      setWebhookTestFeedback({ success: true, msg: 'Test notification delivered to webhook endpoint.' });
     } else {
-      setWebhookTestFeedback({ success: false, msg: result.error || 'Failed to send alert.' });
+      setWebhookTestFeedback({ success: false, msg: result.error || 'Failed to deliver test notification.' });
     }
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-12">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-10">
       
       {/* Header */}
-      <div className="space-y-2">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-mono text-[var(--accent)]">
-          <ChartLineUp className="w-3.5 h-3.5" />
-          <span>My Transfer Dashboard</span>
+      <div className="space-y-2 border-b border-[var(--border-color)] pb-6">
+        <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--accent)] font-semibold">
+          Local Node &amp; Audit History
         </div>
-        <h1 className="text-4xl font-bold tracking-tight text-[var(--text-primary)] font-display">
-          Transfer Hub & Settings
+        <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] font-display">
+          Transfer Dashboard
         </h1>
-        <p className="text-sm text-[var(--text-secondary)] font-mono">
-          Help friends connect on strict Wi-Fi, setup notification alerts, & view file receipts.
+        <p className="text-sm sm:text-base text-[var(--text-secondary)] max-w-[60ch]">
+          Manage local browser relay preferences, configure Discord or Slack transfer webhooks, and inspect verified receipts.
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         
-        {/* Connection Helper (Real P2P Relay Node) */}
-        <div className="lg:col-span-6 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 space-y-6 shadow-xl">
-          <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-4">
+        {/* Left: Helper Node Controls */}
+        <div className="lg:col-span-6 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-6">
+          <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-4 gap-4">
             <div className="space-y-1">
-              <span className="text-xs font-mono text-[var(--accent)] font-bold uppercase tracking-wider flex items-center gap-1">
+              <span className="font-mono text-[11px] text-[var(--accent)] font-semibold uppercase tracking-wider flex items-center gap-1.5">
                 <UsersThree className="w-3.5 h-3.5" />
-                Optional Helper Switch
+                Peer Relay Option
               </span>
-              <h3 className="text-lg font-bold text-[var(--text-primary)] font-display">
-                Help Connect Friends on Strict Wi-Fi
-              </h3>
+              <h2 className="text-lg font-bold text-[var(--text-primary)] font-display">
+                Assist Peers Behind Strict Firewalls
+              </h2>
             </div>
             <button
+              type="button"
               onClick={toggleMeshNode}
-              className="text-3xl text-[var(--accent)] hover:opacity-80 transition-opacity cursor-pointer"
-              title="Toggle Helper Mode"
+              aria-label="Toggle Helper Relay Mode"
+              className="text-[var(--accent)] hover:opacity-80 transition-opacity cursor-pointer shrink-0"
             >
               {meshNodeEnabled ? (
                 <ToggleRight className="w-10 h-10 text-[var(--accent)]" weight="fill" />
               ) : (
-                <ToggleLeft className="w-10 h-10 text-[var(--text-secondary)]" />
+                <ToggleLeft className="w-10 h-10 text-[var(--text-muted)]" />
               )}
             </button>
           </div>
 
-          <p className="text-xs text-[var(--text-secondary)] font-mono leading-relaxed">
-            Some college or office Wi-Fi networks block direct transfers. Turn this switch ON to let your browser tab act as an encrypted P2P relay node for them.
+          <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+            Corporate or campus Wi-Fi networks sometimes block direct P2P traversal. Enabling this allows your open tab to assist relaying encrypted streams cleanly.
           </p>
 
-          {/* Real Helper Stats Display */}
-          <div className="bg-[var(--bg-main)] p-4 rounded-xl border border-[var(--border-color)] space-y-3 font-mono text-xs">
-            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
-              <span className="text-[11px] text-[var(--text-secondary)]">Relay Status:</span>
-              <span className={`font-bold flex items-center gap-1.5 ${meshNodeEnabled ? 'text-[var(--success)]' : 'text-[var(--text-secondary)]'}`}>
-                <span className={`w-2 h-2 rounded-full ${meshNodeEnabled ? 'bg-[var(--success)] animate-pulse' : 'bg-gray-600'}`} />
-                {meshNodeEnabled ? 'Active (Listening for Peers)' : 'Inactive'}
+          <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] space-y-3 font-mono text-xs">
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2.5">
+              <span className="text-[var(--text-secondary)]">Relay Status</span>
+              <span className={`font-semibold flex items-center gap-1.5 ${meshNodeEnabled ? 'text-[var(--success)]' : 'text-[var(--text-muted)]'}`}>
+                <span className={`w-2 h-2 rounded-full ${meshNodeEnabled ? 'bg-[var(--success)]' : 'bg-[var(--text-muted)]'}`} />
+                {meshNodeEnabled ? 'Active' : 'Inactive'}
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-4 pt-1">
               <div className="space-y-1">
-                <span className="text-[10px] text-[var(--text-secondary)] uppercase">Data Helped Route:</span>
-                <div className="text-xl font-bold text-[var(--text-primary)]">
+                <span className="text-[10px] text-[var(--text-muted)] uppercase block">Relayed Volume</span>
+                <div className="text-xl font-bold text-[var(--text-primary)] tabular-nums">
                   {relayedDataMb} <span className="text-xs text-[var(--accent)] font-normal">MB</span>
                 </div>
               </div>
               <div className="space-y-1">
-                <span className="text-[10px] text-[var(--text-secondary)] uppercase">Friends Helped:</span>
-                <div className="text-xl font-bold text-[var(--success)]">
-                  {activeRelayPeers} <span className="text-xs text-[var(--text-secondary)] font-normal">Users</span>
+                <span className="text-[10px] text-[var(--text-muted)] uppercase block">Peers Assisted</span>
+                <div className="text-xl font-bold text-[var(--success)] tabular-nums">
+                  {activeRelayPeers} <span className="text-xs text-[var(--text-secondary)] font-normal">Sessions</span>
                 </div>
               </div>
             </div>
-
           </div>
         </div>
 
-        {/* Notifications & File Receipts */}
+        {/* Right: Webhooks & Verified Transfer Receipts */}
         <div className="lg:col-span-6 space-y-6">
           
-          {/* Notifications */}
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 space-y-4 shadow-xl">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-4">
             <div className="flex items-center gap-2 border-b border-[var(--border-color)] pb-3">
-              <BellRinging className="w-5 h-5 text-[var(--accent)]" />
-              <h3 className="font-bold text-base text-[var(--text-primary)] font-display">Completion Notifications (Slack / Discord)</h3>
+              <BellRinging className="w-5 h-5 text-[var(--accent)]" weight="bold" />
+              <h2 className="font-bold text-base text-[var(--text-primary)] font-display">
+                Completion Webhooks (Discord / Slack)
+              </h2>
             </div>
-            
-            <div className="space-y-3 font-mono text-xs">
-              <p className="text-[11px] text-[var(--text-secondary)]">
-                Receive an automatic ping in your Discord or Slack channel whenever a file transfer completes.
-              </p>
+
+            <div className="space-y-3">
+              <label htmlFor="webhook-url-input" className="block text-xs text-[var(--text-secondary)]">
+                Post transfer completion notifications directly to your channel.
+              </label>
               <input
-                type="text"
+                id="webhook-url-input"
+                type="url"
                 value={webhookUrl}
                 onChange={(e) => {
                   setWebhookUrl(e.target.value);
                   setWebhookTestFeedback(null);
                 }}
                 placeholder="https://discord.com/api/webhooks/... or https://hooks.slack.com/..."
-                className="w-full px-3 py-2.5 rounded-lg bg-[var(--bg-main)] border border-[var(--border-color)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] text-xs"
+                className="w-full px-3 py-2.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
               />
 
               <div className="flex items-center gap-2 pt-1">
                 <button
+                  type="button"
                   onClick={handleSaveWebhook}
-                  className="px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--bg-main)] font-bold hover:opacity-90 cursor-pointer shadow-md text-xs transition-opacity"
+                  className="px-4 py-2 rounded-md bg-[var(--accent)] text-[#0B0B0D] font-semibold hover:opacity-90 cursor-pointer text-xs transition-opacity"
                 >
-                  {savedWebhook ? '✓ Saved Webhook!' : 'Save Webhook'}
+                  {savedWebhook ? 'Saved Webhook' : 'Save Webhook'}
                 </button>
 
                 <button
+                  type="button"
                   onClick={handleTestWebhook}
                   disabled={testingWebhook}
-                  className="px-4 py-2 rounded-lg bg-[var(--bg-main)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--accent)] font-bold cursor-pointer text-xs transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                  className="px-4 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--border-strong)] font-medium cursor-pointer text-xs transition-colors flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <PaperPlaneTilt className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  <span>{testingWebhook ? 'Testing...' : 'Send Test Ping'}</span>
+                  <span>{testingWebhook ? 'Sending...' : 'Send Test Ping'}</span>
                 </button>
               </div>
 
               {webhookTestFeedback && (
                 <div
-                  className={`p-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-2 ${
+                  className={`p-2.5 rounded-md border text-xs font-medium flex items-center gap-2 ${
                     webhookTestFeedback.success
-                      ? 'bg-[var(--success)]/10 border-[var(--success)]/30 text-[var(--success)]'
-                      : 'bg-red-500/10 border-red-500/30 text-red-400'
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-[var(--success)]'
+                      : 'bg-red-500/10 border-red-500/30 text-[var(--error)]'
                   }`}
                 >
-                  {webhookTestFeedback.success ? <CheckCircle className="w-4 h-4 shrink-0" /> : <WarningCircle className="w-4 h-4 shrink-0" />}
+                  {webhookTestFeedback.success ? (
+                    <CheckCircle className="w-4 h-4 shrink-0" weight="fill" />
+                  ) : (
+                    <WarningCircle className="w-4 h-4 shrink-0" weight="bold" />
+                  )}
                   <span>{webhookTestFeedback.msg}</span>
                 </div>
               )}
             </div>
           </div>
 
-          {/* Real Cryptographic File Delivery Receipts */}
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 space-y-4 shadow-xl font-mono text-xs">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-[var(--success)]" />
-                <h3 className="font-bold text-base text-[var(--text-primary)] font-display">Verifiable Transfer Receipts</h3>
+                <ShieldCheck className="w-5 h-5 text-[var(--success)]" weight="bold" />
+                <h2 className="font-bold text-base text-[var(--text-primary)] font-display">
+                  Cryptographic Transfer Receipts
+                </h2>
               </div>
-              <span className="text-[10px] text-[var(--success)] font-bold">BLAKE3 Merkle Audited</span>
+              <span className="font-mono text-[10px] text-[var(--success)] font-semibold uppercase">BLAKE3 Audited</span>
             </div>
 
             {receipts.length > 0 ? (
-              <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+              <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1 font-mono text-xs">
                 {receipts.map((rcpt) => (
-                  <div key={rcpt.id} className="bg-[var(--bg-main)] p-3 rounded-xl border border-[var(--border-color)] space-y-1.5">
+                  <div key={rcpt.id} className="bg-[var(--bg-inset)] p-3 rounded-md border border-[var(--border-color)] space-y-1.5">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-[var(--text-primary)] font-bold truncate max-w-[200px]">
+                      <span className="text-[var(--text-primary)] font-semibold truncate max-w-[200px]">
                         {rcpt.fileName}
                       </span>
-                      <span className="text-[var(--success)] font-bold flex items-center gap-1">
+                      <span className="text-[var(--success)] font-semibold flex items-center gap-1">
                         {rcpt.type === 'sent' ? (
-                          <ArrowUpRight className="w-3.5 h-3.5 text-[var(--accent)]" />
+                          <ArrowUpRight className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
                         ) : (
-                          <ArrowDownLeft className="w-3.5 h-3.5 text-[var(--success)]" />
+                          <ArrowDownLeft className="w-3.5 h-3.5 text-[var(--success)]" weight="bold" />
                         )}
-                        <span>{rcpt.type === 'sent' ? 'Uploaded' : 'Received'}</span>
+                        <span>{rcpt.type === 'sent' ? 'Sent' : 'Received'}</span>
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-                      <span>{(rcpt.fileSize / (1024 * 1024)).toFixed(2)} MB • {new Date(rcpt.timestamp).toLocaleDateString()}</span>
-                      <span className="text-[var(--success)] font-mono">✓ 100% Passed</span>
+                      <span>{(rcpt.fileSize / (1024 * 1024)).toFixed(2)} MB · {new Date(rcpt.timestamp).toLocaleDateString()}</span>
+                      <span className="text-[var(--success)]">Verified</span>
                     </div>
-                    <div className="text-[9px] text-[var(--text-secondary)]/60 truncate font-mono">
+                    <div className="text-[10px] text-[var(--text-muted)] truncate">
                       Root: {rcpt.merkleRoot}
                     </div>
                   </div>
                 ))}
               </div>
             ) : (
-              <div className="bg-[var(--bg-main)] p-5 rounded-xl border border-[var(--border-color)] space-y-2 text-center">
-                <Clock className="w-6 h-6 text-[var(--text-secondary)]/50 mx-auto" />
-                <p className="text-xs font-bold text-[var(--text-primary)]">No Transfer Receipts Yet</p>
-                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                  Cryptographic delivery receipts and BLAKE3 Merkle roots will automatically appear here once you send or receive files.
+              <div className="bg-[var(--bg-inset)] p-6 rounded-md border border-[var(--border-color)] space-y-2.5 text-center">
+                <Clock className="w-6 h-6 text-[var(--text-muted)] mx-auto" />
+                <p className="text-sm font-semibold text-[var(--text-primary)]">No Transfer Receipts Recorded</p>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed max-w-sm mx-auto">
+                  Completed P2P transfers store local BLAKE3 verification receipts on this device.
                 </p>
-                <div className="pt-2">
+                <div className="pt-1">
                   <Link
                     href="/send"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--bg-main)] font-bold text-[11px] hover:opacity-90 transition-opacity"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--accent)] text-[#0B0B0D] font-semibold text-xs hover:opacity-90 transition-opacity"
                   >
-                    <span>Send a File Now</span>
+                    <span>Send File</span>
                   </Link>
                 </div>
               </div>
@@ -271,7 +276,6 @@ export default function DashboardPage() {
         </div>
 
       </div>
-
     </div>
   );
 }

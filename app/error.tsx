@@ -16,13 +16,13 @@ export default function ErrorBoundary({
 
   return (
     <div className="min-h-[60vh] flex items-center justify-center px-4">
-      <div className="max-w-md w-full bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-8 text-center space-y-6 shadow-2xl">
-        <div className="w-14 h-14 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-500 mx-auto">
-          <Warning className="w-8 h-8" weight="bold" />
+      <div className="max-w-md w-full bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-8 text-center space-y-6">
+        <div className="w-12 h-12 rounded-md bg-red-500/10 border border-red-500/30 flex items-center justify-center text-[var(--error)] mx-auto">
+          <Warning className="w-6 h-6" weight="bold" />
         </div>
 
         <div className="space-y-2">
-          <h2 className="text-2xl font-bold text-[var(--text-primary)] font-display">
+          <h2 className="text-xl font-bold text-[var(--text-primary)] font-display">
             Connection or Transport Failure
           </h2>
           <p className="text-xs font-mono text-[var(--text-secondary)]">
@@ -31,11 +31,12 @@ export default function ErrorBoundary({
         </div>
 
         <button
+          type="button"
           onClick={() => reset()}
-          className="w-full py-3.5 rounded-lg bg-[var(--accent)] text-[var(--bg-main)] font-mono text-xs font-bold hover:opacity-90 transition-opacity glow-amber flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full py-3 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-90 transition-opacity flex items-center justify-center gap-2 cursor-pointer"
         >
           <ArrowClockwise className="w-4 h-4" weight="bold" />
-          Reconnect & Retry State Machine
+          <span>Reconnect &amp; Retry</span>
         </button>
       </div>
     </div>

@@ -8,7 +8,7 @@ export interface SpeedGraphProps {
   color?: string;
 }
 
-export function SpeedGraph({ data = [], height = 40, color = 'var(--accent)' }: SpeedGraphProps) {
+export function SpeedGraph({ data = [], height = 36, color = '#FF5424' }: SpeedGraphProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -29,14 +29,11 @@ export function SpeedGraph({ data = [], height = 40, color = 'var(--accent)' }: 
 
     const maxVal = Math.max(...data, 10);
     const stepX = logicalWidth / (data.length - 1);
+    const strokeColor = color.startsWith('var(') ? '#FF5424' : color;
 
-    // Resolve stroke color
-    const strokeColor = color.startsWith('var(') ? '#EA8C28' : color;
-
-    // Draw sparkline curve
     ctx.beginPath();
     ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.75;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
@@ -52,13 +49,12 @@ export function SpeedGraph({ data = [], height = 40, color = 'var(--accent)' }: 
 
     ctx.stroke();
 
-    // Fill area under curve
     ctx.lineTo(logicalWidth, height);
     ctx.lineTo(0, height);
     ctx.closePath();
     ctx.fillStyle = strokeColor.startsWith('#')
-      ? `${strokeColor}1A` // ~10% opacity in hex
-      : 'rgba(234, 140, 40, 0.1)';
+      ? `${strokeColor}18`
+      : 'rgba(255, 84, 36, 0.1)';
     ctx.fill();
   }, [data, height, color]);
 

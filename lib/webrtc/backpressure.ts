@@ -15,9 +15,9 @@ export interface WindowMetrics {
 export class BackpressureController {
   private windowSize: number = 2048; // Large window — ACK-based throttling was the #1 speed bottleneck
   private unacknowledged: Set<number> = new Set();
-  private bufferedAmountLowThreshold: number = 8 * 1024 * 1024; // 8MB
-  private maxBufferedAmount: number = 64 * 1024 * 1024;  // 64MB per channel (modern browsers handle this)
-  private minBufferedAmount: number = 8 * 1024 * 1024;   // 8MB
+  private bufferedAmountLowThreshold: number = 2 * 1024 * 1024; // 2MB per channel
+  private maxBufferedAmount: number = 8 * 1024 * 1024;  // 8MB per channel (safe across 12 lanes under Chromium SCTP queue cap)
+  private minBufferedAmount: number = 2 * 1024 * 1024;   // 2MB
 
   private isPaused: boolean = false;
   private onPauseStateChange?: (isPaused: boolean) => void;
@@ -68,12 +68,19 @@ export class BackpressureController {
   }
 
   /**
-   * Process receiver ACK token
+   * Process receiver ACK token (supports contiguous watermark + selective out-of-order chunk list)
    */
-  public handleAck(chunkIndex: number): void {
-    for (const id of this.unacknowledged) {
-      if (id <= chunkIndex) {
-        this.unacknowledged.delete(id);
+  public handleAck(contiguousIndex: number, selectiveChunks?: number[]): void {
+    if (contiguousIndex >= 0) {
+      for (const id of this.unacknowledged) {
+        if (id <= contiguousIndex) {
+          this.unacknowledged.delete(id);
+        }
+      }
+    }
+    if (Array.isArray(selectiveChunks)) {
+      for (const idx of selectiveChunks) {
+        this.unacknowledged.delete(idx);
       }
     }
     if (this.isPaused && this.unacknowledged.size < this.windowSize / 2) {

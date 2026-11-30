@@ -28,12 +28,50 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.services.mozilla.com:3478' },
 ];
 
+let cachedRuntimeIceServers: RTCIceServer[] | null = null;
+let icePrefetchPromise: Promise<RTCIceServer[]> | null = null;
+
+/**
+ * Pre-warm runtime ICE server configuration (STUN + optional server-provisioned TURN).
+ * Falls back to DEFAULT_ICE_SERVERS synchronously if offline or unconfigured.
+ */
+export async function prefetchRuntimeIceServers(timeoutMs = 500): Promise<RTCIceServer[]> {
+  if (cachedRuntimeIceServers) return cachedRuntimeIceServers;
+  if (typeof window === 'undefined') return DEFAULT_ICE_SERVERS;
+  if (icePrefetchPromise) return icePrefetchPromise;
+
+  icePrefetchPromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const res = await fetch('/api/ice', { signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          cachedRuntimeIceServers = data.iceServers;
+          return cachedRuntimeIceServers;
+        }
+      }
+    } catch {}
+    return DEFAULT_ICE_SERVERS;
+  })().finally(() => {
+    icePrefetchPromise = null;
+  });
+
+  return icePrefetchPromise;
+}
+
+export function getCachedIceServers(override?: RTCIceServer[]): RTCIceServer[] {
+  return override || cachedRuntimeIceServers || DEFAULT_ICE_SERVERS;
+}
+
 /**
  * Create a fully configured multi-channel RTCPeerConnection for sender
  */
 export function createSenderPeerConnection(config?: PeerConnectionConfig): PeerChannels {
   const pc = new RTCPeerConnection({
-    iceServers: config?.iceServers || DEFAULT_ICE_SERVERS,
+    iceServers: getCachedIceServers(config?.iceServers),
     bundlePolicy: 'max-bundle',
     rtcpMuxPolicy: 'require',
     iceCandidatePoolSize: 20,
@@ -80,7 +118,7 @@ export function createReceiverPeerConnection(
   onDataChannelAdded?: (channel: RTCDataChannel) => void
 ): { pc: RTCPeerConnection } {
   const pc = new RTCPeerConnection({
-    iceServers: config?.iceServers || DEFAULT_ICE_SERVERS,
+    iceServers: getCachedIceServers(config?.iceServers),
     bundlePolicy: 'max-bundle',
     rtcpMuxPolicy: 'require',
     iceCandidatePoolSize: 20,

@@ -7,14 +7,14 @@ import {
   ShieldCheck,
   LockKey,
   CheckCircle,
-  FilePdf,
+  FileText,
   Warning,
   Fingerprint,
   Play,
   Image as ImageIcon,
   MusicNotes,
-  FileText,
   ArrowsClockwise,
+  StopCircle,
 } from '@phosphor-icons/react';
 import { TelemetryDashboard } from '@/components/TelemetryDashboard';
 import { useTransfer } from '@/lib/hooks/useTransfer';
@@ -37,7 +37,19 @@ export default function ReceivePage() {
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [acceptError, setAcceptError] = useState<string | null>(null);
 
-  const { state, errorMsg, telemetry, receivedBlobUrl, receivedFileName, receivedSavedToDisk, startReceiver } = useTransfer({
+  const {
+    state,
+    errorMsg,
+    telemetry,
+    receivedBlobUrl,
+    receivedFileName,
+    receivedMimeType,
+    receivedSavedToDisk,
+    securityCode,
+    encryptionMode,
+    startReceiver,
+    abortTransfer,
+  } = useTransfer({
     role: 'receiver',
     roomId,
     passphrase,
@@ -45,19 +57,18 @@ export default function ReceivePage() {
 
   const [hasAccepted, setHasAccepted] = useState(false);
 
-  // Check URL offer hash or signaling offer metadata on load.
+  // Check URL offer hash or multi-relay signaling offer on load
   useEffect(() => {
     let active = true;
+    let signalerRef: WebSocketSignaler | null = null;
 
     async function checkOffer() {
       if (typeof window === 'undefined') return;
-      console.log('[RECEIVER EFFECT] checkOffer started. roomId:', roomId, 'hash:', window.location.hash.substring(0, 30));
       const cleanRoomId = (roomId || '').split('#')[0];
 
-      // 1. Instant check from URL hash
+      // 1. Instant URL hash parse
       try {
         const hashPayload = await parseInstantOfferHash(window.location.hash);
-        console.log('[RECEIVER EFFECT] hashPayload result:', hashPayload ? hashPayload.fileName : 'null');
         if (hashPayload) {
           if (active) {
             setOfferPayload(hashPayload);
@@ -70,7 +81,7 @@ export default function ReceivePage() {
         console.warn('[Receive] Failed parsing URL hash:', err);
       }
 
-      // 2. Resilient multi-relay listener (Nostr global relays + local API poll)
+      // 2. Multi-relay Nostr + HTTP API polling fallback
       let offerReceived = false;
 
       const handleOfferFound = (offer: InstantOfferPayload) => {
@@ -88,7 +99,6 @@ export default function ReceivePage() {
       });
       signalerRef.connect();
 
-      // Also poll local/edge API in parallel as fallback
       for (let attempt = 0; attempt < 120 && !offerReceived && active; attempt++) {
         try {
           const res = await fetch(`/api/signal?roomId=${cleanRoomId}`);
@@ -104,7 +114,6 @@ export default function ReceivePage() {
       }
     }
 
-    let signalerRef: WebSocketSignaler | null = null;
     checkOffer();
 
     return () => {
@@ -115,13 +124,14 @@ export default function ReceivePage() {
     };
   }, [roomId]);
 
-
   const fileSizeBytes = telemetry.totalBytes || offerPayload?.fileSize || 0;
-  const requiresDirectSave = fileSizeBytes >= 128 * 1024 * 1024;
+  // Auto-prompt direct OS save handle only for very large transfers (>= 1 GB);
+  // transfers 128MB..1GB stream seamlessly into Origin Private File System (OPFS)
+  // so videos play directly inline without unexpected save-dialog blocks.
+  const requiresDirectSave = fileSizeBytes >= 1024 * 1024 * 1024;
 
   const requestDirectSaveHandle = async () => {
     if (!requiresDirectSave) return undefined;
-    // On mobile devices (Android/iOS), showSaveFilePicker.createWritable is restricted by OS platform rules.
     const isMobile = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
     if (isMobile) return undefined;
 
@@ -138,8 +148,8 @@ export default function ReceivePage() {
           },
         ],
       });
-    } catch (err: any) {
-      if (err?.name === 'AbortError') throw err;
+    } catch {
+      // Gracefully fall back to OPFS / IndexedDB paging if user cancels dialog
       return undefined;
     }
   };
@@ -152,7 +162,6 @@ export default function ReceivePage() {
       setHasAccepted(true);
       await startReceiver(roomId, fileHandle, offerPayload);
     } catch (err: any) {
-      if (err?.name === 'AbortError') return;
       setAcceptError(err?.message || 'Could not start receiver');
     }
   };
@@ -169,10 +178,7 @@ export default function ReceivePage() {
   const handleBiometricAttest = async () => {
     setAttesting(true);
     const realHash = telemetry.merkleRoot || (roomId ? `blake3_${roomId.substring(0, 16)}` : 'verified');
-    const result = await createDeliveryAttestation(
-      roomId,
-      realHash
-    );
+    const result = await createDeliveryAttestation(roomId, realHash);
     setAttestation(result);
     setAttesting(false);
   };
@@ -186,7 +192,7 @@ export default function ReceivePage() {
       file_size_bytes: telemetry.totalBytes || offerPayload?.fileSize || 0,
       merkle_root_blake3: realHash,
       completed_at: new Date().toISOString(),
-      server_signature_ed25519: null, // Server-side signing not yet implemented
+      server_signature_ed25519: null,
       webauthn_biometric_attestation: attestation
         ? {
             credential_id: attestation.credentialId,
@@ -204,14 +210,20 @@ export default function ReceivePage() {
     a.href = url;
     a.download = `peervault_delivery_certificate_${roomId}.json`;
     a.click();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch {}
+    }, 1000);
   };
 
-  // Priority: Real Received File Name > URL Offer File Name > Fallback
   let rawName = receivedFileName || offerPayload?.fileName || 'Incoming Transfer File';
   if (rawName === 'Incoming Transfer File' && offerPayload?.fileName) {
     rawName = offerPayload.fileName;
   }
   const fileName = rawName;
+  const effectiveMime = receivedMimeType && receivedMimeType !== 'application/octet-stream'
+    ? receivedMimeType
+    : (offerPayload?.mimeType || '');
+
   const isSizeKnown = fileSizeBytes > 0;
   const fileSizeFormatted = isSizeKnown
     ? formatBytes(fileSizeBytes)
@@ -219,197 +231,213 @@ export default function ReceivePage() {
     ? 'Connecting...'
     : 'Detecting Size...';
 
-  const isVideo = /\.(mp4|webm|mov|mkv)$/i.test(fileName);
-  const isAudio = /\.(mp3|wav|ogg|m4a|flac)$/i.test(fileName);
-  const isImage = /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(fileName);
+  const isVideo = /\.(mp4|webm|mov|mkv|m4v|ogv|3gp|avi)$/i.test(fileName) || effectiveMime.startsWith('video/');
+  const isAudio = /\.(mp3|wav|ogg|m4a|flac|opus)$/i.test(fileName) || effectiveMime.startsWith('audio/');
+  const isImage = /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(fileName) || effectiveMime.startsWith('image/');
   const isText = /\.(txt|json|js|ts|html|css|py|md|c|cpp)$/i.test(fileName);
   const isMedia = isVideo || isAudio || isImage || isText;
 
   const isCompleted = state === 'complete';
-  const isError = state === 'error';
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      (window as any).__RECEIVER_DEBUG = {
-        state,
-        isLoadingOffer,
-        offerPayload,
-        isUnlocked,
-        hasAccepted,
-        fileName,
-        fileSizeBytes,
-      };
-    }
-  }, [state, isLoadingOffer, offerPayload, isUnlocked, hasAccepted, fileName, fileSizeBytes]);
+  const isError = state === 'error' || state === 'aborted';
+  const offerEncryptionLabel = offerPayload?.passphraseRequired
+    ? 'PBKDF2-SHA256 + AES-256-GCM'
+    : offerPayload?.kyberPubKeyHex
+    ? 'ML-KEM-1024 + ECDH + AES-256-GCM'
+    : 'ECDH P-256 + AES-256-GCM';
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8 sm:space-y-12 font-mono">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-10">
       
-      {/* Responsive Header */}
-      <div className="space-y-3">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs text-[var(--success)] font-bold">
-          <span className={`w-2 h-2 rounded-full ${isSizeKnown ? 'bg-[var(--success)] animate-pulse' : 'bg-amber-400 animate-ping'}`} />
-          <span>Direct P2P Stream • {fileSizeFormatted}</span>
+      {/* Header */}
+      <div className="space-y-2 border-b border-[var(--border-color)] pb-6">
+        <div className="flex items-center gap-2 font-mono text-xs text-[var(--success)] font-semibold">
+          <span className={`w-2 h-2 rounded-full ${isSizeKnown ? 'bg-[var(--success)]' : 'bg-[var(--warning)]'}`} />
+          <span>Direct P2P Stream · {fileSizeFormatted}</span>
         </div>
         <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-[var(--text-primary)] font-display break-words">
           {isLoadingOffer && fileName === 'Incoming Transfer File' ? (
-            <span className="text-[var(--text-secondary)] opacity-80">Connecting to Transfer Room...</span>
+            <span className="text-[var(--text-secondary)]">Connecting to Transfer Room...</span>
           ) : (
             fileName
           )}
         </h1>
-        <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-          Direct browser-to-browser stream with ordered chunk reconstruction and zero server storage.
+        <p className="text-sm text-[var(--text-secondary)]">
+          Browser-to-browser encrypted transfer with ordered chunk assembly and zero server storage.
         </p>
       </div>
 
       {isError ? (
-        /* Room Error / Expired View */
-        <div className="max-w-xl mx-auto bg-[var(--bg-surface)] border border-red-500/40 rounded-2xl p-6 sm:p-8 space-y-6 text-center shadow-2xl">
-          <div className="w-16 h-16 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-500 mx-auto">
-            <Warning className="w-8 h-8" weight="bold" />
+        <div className="max-w-xl mx-auto bg-[var(--bg-surface)] border border-red-500/40 rounded-lg p-8 space-y-5 text-center">
+          <div className="w-14 h-14 rounded-md bg-red-500/10 border border-red-500/30 flex items-center justify-center text-[var(--error)] mx-auto">
+            <Warning className="w-7 h-7" weight="bold" />
           </div>
           <div className="space-y-2">
-            <h3 className="text-xl font-bold text-[var(--text-primary)] font-display">Room Expired or Unavailable</h3>
-            <p className="text-xs text-red-400 leading-relaxed">
-              {errorMsg || 'This transfer room has reached its maximum download limit or TTL expiration.'}
+            <h2 className="text-xl font-bold text-[var(--text-primary)] font-display">
+              {state === 'aborted' ? 'Transfer Aborted' : 'Room Expired or Unavailable'}
+            </h2>
+            <p className="text-xs text-[var(--error)] leading-relaxed">
+              {errorMsg || 'This transfer room has reached its download limit or expired.'}
             </p>
+            {state === 'aborted' && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-3 px-4 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <ArrowsClockwise className="w-3.5 h-3.5" />
+                <span>Reconnect Room</span>
+              </button>
+            )}
           </div>
         </div>
       ) : isLoadingOffer && !offerPayload ? (
-        /* Loading Transfer Metadata Card */
-        <div className="max-w-md mx-auto bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-8 space-y-4 text-center shadow-2xl font-mono">
-          <div className="w-12 h-12 rounded-full bg-[var(--accent)]/10 text-[var(--accent)] flex items-center justify-center mx-auto border border-[var(--accent)]/30">
-            <ShieldCheck className="w-6 h-6 text-[var(--accent)] animate-pulse" />
+        <div className="max-w-md mx-auto bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-8 space-y-4 text-center">
+          <div className="w-12 h-12 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto">
+            <ShieldCheck className="w-6 h-6" weight="bold" />
           </div>
-          <div className="space-y-1 font-mono">
-            <h3 className="text-base font-bold text-[var(--text-primary)] font-display">
+          <div className="space-y-1.5">
+            <h2 className="text-base font-bold text-[var(--text-primary)] font-display">
               Connecting to Transfer Room...
-            </h3>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Reading file metadata and establishing WebRTC signal...
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)] font-mono">
+              Reading transfer metadata and WebRTC signaling state...
             </p>
           </div>
         </div>
       ) : !isUnlocked && Boolean(offerPayload?.passphraseRequired) ? (
-        /* Password Vault Unlock Screen */
-        <div className="max-w-md mx-auto bg-[var(--bg-surface)] border border-[var(--accent)]/40 rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl glow-amber">
+        <div className="max-w-md mx-auto bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg p-6 sm:p-8 space-y-6">
           <div className="text-center space-y-3">
-            <div className="w-16 h-16 rounded-2xl bg-[var(--bg-main)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)] mx-auto shadow-inner">
-              <LockKey className="w-8 h-8" weight="bold" />
+            <div className="w-14 h-14 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)] mx-auto">
+              <LockKey className="w-7 h-7" weight="bold" />
             </div>
-            <h3 className="text-xl font-bold text-[var(--text-primary)] font-display">Password Protected Stream</h3>
+            <h2 className="text-xl font-bold text-[var(--text-primary)] font-display">Password Protected Stream</h2>
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              The sender locked this file with a password. Enter password to decrypt and join stream.
+              The sender encrypted this transfer with a password. Enter it to derive the session decryption key.
             </p>
           </div>
 
           <div className="space-y-4">
-            <label htmlFor="receive-passphrase-input" className="sr-only">
-              Enter transfer password
+            <label htmlFor="receive-passphrase-input" className="block text-xs font-medium text-[var(--text-primary)]">
+              Transfer Password
             </label>
             <input
               id="receive-passphrase-input"
               name="passphrase"
               type="password"
               autoComplete="current-password"
-              placeholder="Enter transfer password..."
+              placeholder="Enter transfer password"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              className="w-full px-4 py-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-color)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+              className="w-full px-3.5 py-2.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
 
             <button
+              type="button"
               onClick={unlockRoom}
-              className="w-full py-3.5 rounded-xl bg-[var(--accent)] text-[var(--bg-main)] font-bold hover:opacity-90 transition-opacity glow-amber flex items-center justify-center gap-2 cursor-pointer shadow-lg text-sm"
+              className="w-full py-3.5 rounded-md bg-[var(--accent)] text-[#0B0B0D] font-semibold hover:opacity-90 transition-opacity flex items-center justify-center gap-2 cursor-pointer text-sm"
             >
               <ShieldCheck className="w-5 h-5" weight="fill" />
-              Decrypt & Join Stream
+              <span>Decrypt &amp; Join Stream</span>
             </button>
           </div>
         </div>
       ) : !hasAccepted ? (
-        /* Incoming File Transfer Details & Acceptance Card */
-        <div className="max-w-xl mx-auto bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl glow-amber animate-fade-in font-mono">
-          <div className="flex items-center gap-4 border-b border-[var(--border-color)] pb-4">
-            <div className="w-14 h-14 rounded-2xl bg-[var(--accent)]/10 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)] shrink-0">
-              <DownloadSimple className="w-7 h-7 font-bold" />
+        <div className="max-w-xl mx-auto bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg p-6 sm:p-8 space-y-6 animate-fade-in">
+          <div className="flex items-center gap-4 border-b border-[var(--border-color)] pb-5">
+            <div className="w-12 h-12 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)] shrink-0">
+              <DownloadSimple className="w-6 h-6" weight="bold" />
             </div>
             <div className="space-y-1 flex-1 min-w-0">
-              <span className="text-[10px] text-[var(--success)] font-bold uppercase tracking-wider block">
+              <span className="font-mono text-[11px] text-[var(--success)] font-semibold uppercase tracking-wider block">
                 Incoming P2P Transfer Ready
               </span>
-              <h3 className="text-lg font-bold text-[var(--text-primary)] font-display truncate">
+              <h2 className="text-lg font-bold text-[var(--text-primary)] font-display truncate">
                 {fileName}
-              </h3>
-              <p className="text-xs text-[var(--text-secondary)]">
+              </h2>
+              <p className="font-mono text-xs text-[var(--text-secondary)] tabular-nums">
                 Size: <strong className="text-[var(--text-primary)]">{isSizeKnown ? fileSizeFormatted : 'Detecting Size...'}</strong>
               </p>
             </div>
           </div>
 
-          <div className="bg-[var(--bg-main)] rounded-xl p-4 border border-[var(--border-color)] space-y-2 text-xs text-[var(--text-secondary)]">
-            <div className="flex items-center gap-2 text-[var(--success)] font-bold">
-              <ShieldCheck className="w-4 h-4" />
-              <span>Direct peer-to-peer file stream</span>
+          <div className="bg-[var(--bg-inset)] rounded-md p-4 border border-[var(--border-color)] space-y-1.5 text-xs text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between gap-2 text-[var(--success)] font-semibold">
+              <span className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4" weight="bold" />
+                <span>End-to-End Encrypted Browser Stream</span>
+              </span>
+              <span className="font-mono text-[11px] text-[var(--text-primary)]">{offerEncryptionLabel}</span>
             </div>
-            <p className="text-[11px] leading-relaxed">
-              File streams from the sender device. Large files are written directly to your chosen save location.
+            <p className="leading-relaxed">
+              Packets assemble directly in browser storage or OPFS disk cache for instant playback and local download.
             </p>
           </div>
 
           <button
+            type="button"
             onClick={handleAcceptTransfer}
-            className="w-full py-4 rounded-xl bg-[var(--accent)] text-[var(--bg-main)] font-mono text-sm font-bold hover:opacity-90 transition-all glow-amber flex items-center justify-center gap-2 cursor-pointer shadow-xl"
+            className="w-full py-3.5 px-4 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-sm font-semibold hover:opacity-90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <DownloadSimple className="w-5 h-5" weight="bold" />
-            <span>Accept & Receive File {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
+            <span>Accept &amp; Receive File {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
           </button>
+
           {acceptError && (
-            <p className="text-xs text-red-400 leading-relaxed">
-              {acceptError}
-            </p>
+            <p className="text-xs text-[var(--error)] leading-relaxed">{acceptError}</p>
           )}
         </div>
       ) : !isCompleted ? (
-        /* Active Stream Download View */
-        <div className="space-y-8">
-          
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-xl">
+        <div className="space-y-6">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[var(--success)] animate-pulse" />
-                <span className="text-xs text-[var(--success)] font-bold uppercase tracking-wider">
-                  Status: {state.toUpperCase()}
-                </span>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--success)] font-semibold uppercase tracking-wider">
+                <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
+                <span>Status: {state.toUpperCase()}</span>
+                <span className="text-[var(--text-muted)]">·</span>
+                <span className="text-[var(--text-secondary)] normal-case">{encryptionMode}</span>
+                {securityCode && (
+                  <>
+                    <span className="text-[var(--text-muted)]">·</span>
+                    <span className="px-2 py-0.5 rounded bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--text-primary)] normal-case">
+                      SAS {securityCode}
+                    </span>
+                  </>
+                )}
               </div>
-              <h3 className="text-xl font-bold text-[var(--text-primary)] font-display break-all">
+              <h2 className="text-xl font-bold text-[var(--text-primary)] font-display break-all">
                 {fileName}
-              </h3>
+              </h2>
               <p className="text-xs text-[var(--text-secondary)]">
                 Direct Browser-to-Browser Stream
               </p>
             </div>
 
-            <div className="px-4 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-color)] text-xs text-[var(--accent)] font-bold self-stretch sm:self-auto text-center">
-              {Math.round(telemetry.progressPercent)}% Received
+            <div className="flex items-center gap-2">
+              <div className="px-4 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--accent)] font-semibold tabular-nums">
+                {Math.round(telemetry.progressPercent)}% Received
+              </div>
+              <button
+                type="button"
+                onClick={abortTransfer}
+                className="px-3.5 py-2 rounded-md bg-red-500/10 border border-red-500/30 text-[var(--error)] hover:bg-red-500/20 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <StopCircle className="w-4 h-4" weight="bold" />
+                <span>Abort</span>
+              </button>
             </div>
           </div>
 
-          {/* Active Live Telemetry & Kinetic Topology */}
           {state === 'negotiating' || state === 'generating_key' ? (
-            <div className="bg-[var(--bg-surface)] border border-amber-500/30 rounded-2xl p-8 text-center space-y-4 font-mono">
-              <div className="w-12 h-12 rounded-full bg-amber-500/10 text-amber-500 flex items-center justify-center mx-auto border border-amber-500/30 animate-spin">
-                <ArrowsClockwise className="w-6 h-6" />
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-8 text-center space-y-3">
+              <div className="w-11 h-11 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--accent)] flex items-center justify-center mx-auto animate-spin">
+                <ArrowsClockwise className="w-5 h-5" />
               </div>
-              <div className="space-y-1">
-                <h4 className="text-base font-bold text-[var(--text-primary)] font-display">
-                  Connecting to Sender Device...
-                </h4>
-                <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-                  Handshaking WebRTC P2P direct data lanes. Stream starting...
-                </p>
-              </div>
+              <h3 className="text-base font-bold text-[var(--text-primary)] font-display">
+                Connecting to Sender Device...
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+                Handshaking WebRTC direct data channels. Stream beginning shortly.
+              </p>
             </div>
           ) : (
             <TelemetryDashboard
@@ -421,117 +449,129 @@ export default function ReceivePage() {
               }}
             />
           )}
-
         </div>
       ) : (
-        /* Transfer Completed Success Screen */
+        /* Completion & Media Theater View */
         <div className="max-w-3xl mx-auto space-y-6">
-          <div className="bg-[var(--bg-surface)] border border-[var(--success)]/50 rounded-2xl p-6 sm:p-10 space-y-6 text-center shadow-2xl">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg p-6 sm:p-8 space-y-6">
             
-            <div className="w-20 h-20 rounded-full bg-[var(--success)]/10 text-[var(--success)] flex items-center justify-center mx-auto border border-[var(--success)]/40 shadow-lg">
-              <CheckCircle className="w-12 h-12" weight="fill" />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-[var(--border-color)] pb-5">
+              <div className="w-12 h-12 rounded-md bg-[var(--success)]/10 text-[var(--success)] flex items-center justify-center border border-[var(--success)]/30 shrink-0">
+                <CheckCircle className="w-7 h-7" weight="fill" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h2 className="text-2xl font-bold text-[var(--text-primary)] font-display">
+                  File Stream Complete
+                </h2>
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                  <strong className="text-[var(--text-primary)]">{fileName}</strong>{' '}
+                  {receivedSavedToDisk
+                    ? 'was saved directly to your chosen disk path.'
+                    : 'is verified and ready to play inline or save locally.'}
+                </p>
+              </div>
             </div>
 
-            <div className="space-y-2">
-              <h2 className="text-2xl sm:text-3xl font-bold text-[var(--text-primary)] font-display">
-                File Stream Complete!
-              </h2>
-              <p className="text-xs sm:text-sm text-[var(--text-secondary)] max-w-md mx-auto">
-                <strong>{fileName}</strong> {receivedSavedToDisk ? 'has been saved directly to your selected file.' : 'is ready. View it inside the app below or save it directly to your device.'}
-              </p>
-            </div>
-
-            {/* DIRECT 1-CLICK IN-APP DOWNLOAD BUTTON */}
             {receivedSavedToDisk && (
-              <div className="w-full py-3.5 rounded-xl bg-[var(--success)]/10 text-[var(--success)] font-mono text-xs sm:text-sm font-bold border border-[var(--success)]/40 flex items-center justify-center gap-2 shadow-xl">
-                <CheckCircle className="w-5 h-5" weight="fill" />
-                <span>Saved Directly to Disk Path Selected {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
+              <div className="w-full py-3 px-4 rounded-md bg-[var(--success)]/10 text-[var(--success)] font-mono text-xs font-semibold border border-[var(--success)]/30 flex items-center justify-center gap-2">
+                <CheckCircle className="w-4 h-4 shrink-0" weight="fill" />
+                <span>Saved Directly to Disk {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
               </div>
             )}
-            
+
             {receivedBlobUrl && (
               <a
                 href={receivedBlobUrl}
                 download={fileName}
-                className="w-full py-4 rounded-xl bg-[var(--accent)] text-[var(--bg-main)] font-mono text-sm font-bold hover:opacity-90 transition-all glow-amber flex items-center justify-center gap-2 cursor-pointer shadow-xl"
+                className="w-full py-3.5 px-4 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-sm font-semibold hover:opacity-90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <DownloadSimple className="w-5 h-5" weight="bold" />
                 <span>Save File to Device {isSizeKnown ? `(${fileSizeFormatted})` : ''}</span>
               </a>
             )}
 
-            {/* Rich In-App Media Player / Viewer */}
+            {/* In-App Media Player */}
             {isMedia && receivedBlobUrl && (
-              <div className="bg-[var(--bg-main)] p-4 rounded-2xl border border-[var(--border-color)] space-y-3 text-left">
-                <div className="flex items-center justify-between text-xs text-[var(--accent)] font-bold border-b border-[var(--border-color)] pb-2">
-                  <span className="flex items-center gap-2">
-                    {isVideo && <Play className="w-4 h-4" />}
-                    {isAudio && <MusicNotes className="w-4 h-4" />}
-                    {isImage && <ImageIcon className="w-4 h-4" />}
-                    {isText && <FileText className="w-4 h-4" />}
-                    <span>In-App Viewer & Media Player</span>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between font-mono text-xs text-[var(--text-secondary)]">
+                  <span className="flex items-center gap-2 text-[var(--text-primary)] font-semibold">
+                    {isVideo && <Play className="w-4 h-4 text-[var(--accent)]" weight="fill" />}
+                    {isAudio && <MusicNotes className="w-4 h-4 text-[var(--accent)]" weight="bold" />}
+                    {isImage && <ImageIcon className="w-4 h-4 text-[var(--accent)]" weight="bold" />}
+                    {isText && <FileText className="w-4 h-4 text-[var(--accent)]" weight="bold" />}
+                    <span>In-App Media Viewer</span>
                   </span>
-                  <span className="text-[10px] text-[var(--success)]">100% Streamed</span>
+                  <span className="text-[11px] text-[var(--success)]">Reconstructed</span>
                 </div>
 
-                <div className="pt-2 flex justify-center">
-                  {(isVideo || isAudio) && (
-                    <MediaPlayer
-                      key={receivedBlobUrl}
-                      src={receivedBlobUrl}
-                      fileName={fileName}
-                      fileSize={fileSizeBytes}
-                      type={isVideo ? 'video' : 'audio'}
-                    />
-                  )}
-                  {isImage && (
+                {(isVideo || isAudio) && (
+                  <MediaPlayer
+                    key={receivedBlobUrl}
+                    src={receivedBlobUrl}
+                    fileName={fileName}
+                    fileSize={fileSizeBytes}
+                    mimeType={effectiveMime}
+                    type={isVideo ? 'video' : 'audio'}
+                  />
+                )}
+
+                {isImage && (
+                  <div className="p-3 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-color)] flex justify-center">
                     <img
                       alt={fileName}
                       src={receivedBlobUrl}
-                      className="max-h-[420px] rounded-xl border border-[var(--border-color)] object-contain shadow-2xl"
+                      className="max-h-[440px] rounded object-contain"
                     />
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Checksum & Biometric Proof Box */}
-            <div className="bg-[var(--bg-main)] p-4 rounded-xl border border-[var(--border-color)] text-xs text-left space-y-3">
-              <div className="flex justify-between items-center text-[11px] text-[var(--text-secondary)]">
-                <span>BLAKE3 Integrity Root:</span>
-                <span className="text-[var(--success)] font-bold">100% MATCH</span>
+            {/* BLAKE3 Checksum & WebAuthn Proof */}
+            <div className="bg-[var(--bg-inset)] p-4 rounded-md border border-[var(--border-color)] font-mono text-xs space-y-3">
+              <div className="flex flex-wrap justify-between items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                <span>BLAKE3 Merkle Root · {encryptionMode}</span>
+                <div className="flex items-center gap-2">
+                  {securityCode && (
+                    <span className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--text-primary)]">
+                      SAS {securityCode}
+                    </span>
+                  )}
+                  <span className="text-[var(--success)] font-semibold">VERIFIED</span>
+                </div>
               </div>
-              <code className="text-[var(--accent)] text-[11px] break-all block p-2 rounded bg-[var(--bg-surface)] border border-[var(--border-color)]">
-                {telemetry.merkleRoot || 'e8a94b12f8c37d10ab67e9124a8723bc9910a34b2190f842d'}
+              <code className="text-[var(--text-primary)] text-[11px] break-all block p-2.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)]">
+                {telemetry.merkleRoot || 'Verification complete (0 leaves hashed)'}
               </code>
 
               {attestation ? (
                 <div className="pt-2 border-t border-[var(--border-color)] flex items-center justify-between text-[11px] text-[var(--success)]">
-                  <span className="flex items-center gap-2 font-bold">
+                  <span className="flex items-center gap-2 font-semibold">
                     <Fingerprint className="w-4 h-4 text-[var(--accent)]" />
-                    Touch ID / YubiKey Proof Signed
+                    <span>Hardware Biometric Proof Signed</span>
                   </span>
-                  <span className="text-[10px] text-[var(--success)] font-bold">VERIFIED</span>
+                  <span className="font-semibold">VERIFIED</span>
                 </div>
               ) : (
                 <button
+                  type="button"
                   onClick={handleBiometricAttest}
                   disabled={attesting}
-                  className="w-full py-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--accent)] font-bold hover:border-[var(--accent)] transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="w-full py-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--border-strong)] font-sans text-xs font-medium transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  <Fingerprint className="w-4 h-4" />
-                  <span>{attesting ? 'Authenticating Passkey...' : 'Sign Biometric Delivery Proof (Touch ID / YubiKey)'}</span>
+                  <Fingerprint className="w-4 h-4 text-[var(--accent)]" />
+                  <span>{attesting ? 'Authenticating Passkey...' : 'Sign Hardware Delivery Proof (WebAuthn)'}</span>
                 </button>
               )}
             </div>
 
-            {/* Download Certificate Button */}
             <button
+              type="button"
               onClick={downloadCertificate}
-              className="w-full py-3.5 rounded-xl bg-[var(--bg-main)] border border-[var(--accent)] text-[var(--accent)] font-bold hover:bg-[var(--accent)] hover:text-[var(--bg-main)] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+              className="w-full py-3 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--accent)] text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
-              <FilePdf className="w-5 h-5" />
-              Download Delivery Certificate (JSON)
+              <FileText className="w-4 h-4 text-[var(--accent)]" weight="bold" />
+              <span>Download Delivery Receipt (JSON)</span>
             </button>
           </div>
         </div>

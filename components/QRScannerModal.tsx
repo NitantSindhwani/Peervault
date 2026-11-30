@@ -481,7 +481,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
       <div
         id="qr-scanner-dialog"
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-md max-h-[92dvh] bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl overflow-hidden shadow-2xl flex flex-col glow-amber cursor-default my-auto"
+        className="relative w-full max-w-md max-h-[92dvh] bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg overflow-hidden shadow-2xl flex flex-col cursor-default my-auto"
       >
         
         {/* Header Bar */}
@@ -656,7 +656,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
                       type="button"
                       onClick={() => startCamera()}
                       disabled={isRequestingCamera}
-                      className="w-full py-3.5 px-6 rounded-xl bg-[var(--accent)] text-[var(--bg-main)] font-mono font-bold text-xs hover:opacity-90 transition-all glow-amber flex items-center justify-center gap-2 cursor-pointer shadow-lg disabled:opacity-50 active:scale-95"
+                      className="w-full py-3.5 px-6 rounded-md bg-[var(--accent)] text-[#0B0B0D] font-sans font-semibold text-xs hover:opacity-90 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-95"
                     >
                       <Camera className="w-4 h-4" weight="bold" />
                       <span>{isRequestingCamera ? 'Requesting Access...' : 'Allow Camera Access & Scan'}</span>
@@ -721,7 +721,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
 
                 <button
                   type="submit"
-                  className="w-full py-3.5 rounded-xl bg-[var(--accent)] text-[var(--bg-main)] font-mono text-xs font-bold hover:opacity-90 transition-opacity glow-amber flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-95"
+                  className="w-full py-3.5 rounded-md bg-[var(--accent)] text-[#0B0B0D] font-sans text-xs font-semibold hover:opacity-90 transition-opacity flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                 >
                   <Lightning className="w-4 h-4" weight="fill" />
                   <span>Connect & Start Stream</span>

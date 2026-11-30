@@ -56,12 +56,15 @@ export class DiskWriter {
   private writableStream: any = null;
   private opfsFileHandle: any = null;
   private writeQueue: Promise<void> = Promise.resolve();
+  private dbQueue: Promise<void> = Promise.resolve();
 
   constructor(fileName: string, fileSize: number, mimeType?: string) {
     this.fileName = fileName;
     this.fileSize = fileSize;
     this.totalSize = fileSize;
-    this.mimeType = mimeType || this.inferMimeType(fileName);
+    this.mimeType = mimeType && mimeType !== 'application/octet-stream'
+      ? mimeType
+      : this.inferMimeType(fileName);
     this.streamId = `pv_str_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
     // Memory Blob fallback for files ≤ 128MB — fast in-memory assembly with zero disk overhead
@@ -69,6 +72,39 @@ export class DiskWriter {
       this.tier = 'memory_blob';
       this.useDBPaging = false;
     }
+  }
+
+  public getMimeType(): string {
+    return this.mimeType;
+  }
+
+  private ensureMimeBlob(blob: Blob): Blob {
+    if (
+      blob &&
+      blob.size > 0 &&
+      this.mimeType &&
+      this.mimeType !== 'application/octet-stream' &&
+      (!blob.type || blob.type === 'application/octet-stream')
+    ) {
+      return blob.slice(0, blob.size, this.mimeType);
+    }
+    return blob;
+  }
+
+  private async readHandleWithRetry(handle: any): Promise<Blob | null> {
+    const delays = [60, 140, 300, 500];
+    for (const delay of delays) {
+      try {
+        await new Promise((r) => setTimeout(r, delay));
+        const rawFile = await handle.getFile();
+        if (rawFile && rawFile.size > 0) {
+          return this.ensureMimeBlob(rawFile);
+        }
+      } catch {
+        // Retry if OS/antivirus temporarily holds file lock after closing stream
+      }
+    }
+    return null;
   }
 
   private inferMimeType(name: string): string {
@@ -148,6 +184,15 @@ export class DiskWriter {
         } else {
           this.tier = 'indexeddb_paging';
           this.useDBPaging = true;
+          // Migrate any early chunks received before metadata into IndexedDB buffer
+          if (this.memoryChunksMap.size > 0) {
+            for (const [cIdx, data] of this.memoryChunksMap.entries()) {
+              const paddedIndex = cIdx.toString().padStart(10, '0');
+              this.pendingWriteBuffer.push({ paddedIndex, chunkIndex: cIdx, data });
+              this.writtenChunkSet.add(cIdx);
+            }
+            this.memoryChunksMap.clear();
+          }
         }
       }
     }
@@ -273,23 +318,26 @@ export class DiskWriter {
     const batch = [...this.pendingWriteBuffer];
     this.pendingWriteBuffer = [];
 
-    try {
-      const db = await openDiskDB();
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        for (const item of batch) {
-          store.put({
-            id: `${this.streamId}_${item.paddedIndex}`,
-            streamId: this.streamId,
-            chunkIndex: item.chunkIndex,
-            data: item.data,
-          });
-        }
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    } catch {}
+    this.dbQueue = this.dbQueue.then(async () => {
+      try {
+        const db = await openDiskDB();
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
+          for (const item of batch) {
+            store.put({
+              id: `${this.streamId}_${item.paddedIndex}`,
+              streamId: this.streamId,
+              chunkIndex: item.chunkIndex,
+              data: item.data,
+            });
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch {}
+    });
+    return this.dbQueue;
   }
 
   /**
@@ -303,23 +351,19 @@ export class DiskWriter {
         let downloadUrl = '';
         let fileBlob: Blob = new Blob([], { type: this.mimeType });
         if (this.tier === 'opfs' && this.opfsFileHandle && typeof this.opfsFileHandle.getFile === 'function') {
-          try {
-            await new Promise((r) => setTimeout(r, 60)); // Allow OPFS sync
-            fileBlob = await this.opfsFileHandle.getFile();
-            if (fileBlob && fileBlob.size > 0) {
-              downloadUrl = URL.createObjectURL(fileBlob);
-            }
-          } catch {}
+          const resolvedOpfs = await this.readHandleWithRetry(this.opfsFileHandle);
+          if (resolvedOpfs) {
+            fileBlob = resolvedOpfs;
+            downloadUrl = URL.createObjectURL(fileBlob);
+          }
           return { downloadUrl, blob: fileBlob, tier: 'opfs' };
         }
         if (this.fileHandle && typeof this.fileHandle.getFile === 'function') {
-          try {
-            await new Promise((r) => setTimeout(r, 60)); // Allow OS NTFS lock release
-            fileBlob = await this.fileHandle.getFile();
-            if (fileBlob && fileBlob.size > 0) {
-              downloadUrl = URL.createObjectURL(fileBlob);
-            }
-          } catch {}
+          const resolvedDirect = await this.readHandleWithRetry(this.fileHandle);
+          if (resolvedDirect) {
+            fileBlob = resolvedDirect;
+            downloadUrl = URL.createObjectURL(fileBlob);
+          }
         }
         return { downloadUrl, blob: fileBlob, tier: 'direct_fs' };
       } catch (err) {
@@ -328,6 +372,7 @@ export class DiskWriter {
     }
 
     await this.flushPendingWriteBuffer();
+    await this.dbQueue;
 
     if (this.useDBPaging) {
       try {
@@ -360,6 +405,14 @@ export class DiskWriter {
           request.onerror = () => reject(request.error);
         });
 
+        // Merge any chunks that landed in memory fallback map so nothing is lost
+        if (this.memoryChunksMap.size > 0) {
+          for (const [mIdx, mBuf] of this.memoryChunksMap.entries()) {
+            if (!chunkMap.has(mIdx)) chunkMap.set(mIdx, mBuf);
+          }
+          this.memoryChunksMap.clear();
+        }
+
         if (chunkMap.size > 0) {
           // Clean up temporary chunk entries from IndexedDB
           try {
@@ -376,7 +429,7 @@ export class DiskWriter {
           const assembledBuffers = sortedIndices.map((idx) => chunkMap.get(idx)!);
 
           const blob = new Blob(assembledBuffers, { type: this.mimeType });
-          const downloadUrl = URL.createObjectURL(blob);
+          const downloadUrl = blob.size > 0 ? URL.createObjectURL(blob) : '';
           return { downloadUrl, blob, tier: this.tier };
         }
       } catch (err) {
@@ -400,5 +453,27 @@ export class DiskWriter {
 
   public getWrittenProgress(): number {
     return this.totalSize > 0 ? this.writtenSize / this.totalSize : 0;
+  }
+
+  public async abort(): Promise<void> {
+    this.pendingWriteBuffer = [];
+    this.memoryChunksMap.clear();
+    this.writtenChunkSet.clear();
+    if (this.writableStream) {
+      try {
+        await this.writableStream.abort();
+      } catch {
+        try { await this.writableStream.close(); } catch {}
+      }
+      this.writableStream = null;
+    }
+    if (this.opfsFileHandle && typeof navigator !== 'undefined' && navigator.storage?.getDirectory) {
+      try {
+        const root = await navigator.storage.getDirectory();
+        const name = this.opfsFileHandle.name;
+        if (name) await root.removeEntry(name);
+      } catch {}
+      this.opfsFileHandle = null;
+    }
   }
 }

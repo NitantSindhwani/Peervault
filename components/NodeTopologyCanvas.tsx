@@ -35,7 +35,7 @@ export function NodeTopologyCanvas({
 
     let animationFrameId: number;
     let logicalWidth = canvas.parentElement?.clientWidth || 800;
-    const logicalHeight = 220;
+    const logicalHeight = 200;
 
     const setCanvasDimensions = () => {
       if (!canvas || !canvas.parentElement) return;
@@ -49,17 +49,16 @@ export function NodeTopologyCanvas({
     setCanvasDimensions();
     window.addEventListener('resize', setCanvasDimensions);
 
-    // Particles array
-    const particleCount = 28;
+    const particleCount = 24;
     const particles: Particle[] = [];
 
     for (let i = 0; i < particleCount; i++) {
       particles.push({
         x: logicalWidth * 0.18,
-        y: logicalHeight * 0.5,
+        y: logicalHeight * 0.52,
         progress: Math.random(),
         speed: 0.005 + Math.random() * 0.007,
-        size: 2.2 + Math.random() * 1.8,
+        size: 2 + Math.random() * 1.5,
       });
     }
 
@@ -68,34 +67,34 @@ export function NodeTopologyCanvas({
     const render = () => {
       const { speedBytesPerSec: currentSpeed, rttMs: currentRtt, active: isCurrentlyActive } = metricsRef.current;
       ctx.clearRect(0, 0, logicalWidth, logicalHeight);
-      pulse += 0.035;
+      pulse += 0.03;
 
-      const sender = { x: logicalWidth * 0.18, y: logicalHeight * 0.5 };
-      const receiver = { x: logicalWidth * 0.82, y: logicalHeight * 0.5 };
-      const controlY = logicalHeight * 0.14;
+      const sender = { x: logicalWidth * 0.16, y: logicalHeight * 0.56 };
+      const receiver = { x: logicalWidth * 0.84, y: logicalHeight * 0.56 };
+      const controlY = logicalHeight * 0.16;
 
-      // 1. Draw Connection Arc Line
+      // Primary data arc
       ctx.beginPath();
       ctx.moveTo(sender.x, sender.y);
       ctx.quadraticCurveTo(logicalWidth * 0.5, controlY, receiver.x, receiver.y);
-      ctx.strokeStyle = isCurrentlyActive ? 'rgba(234, 140, 40, 0.35)' : 'rgba(156, 163, 175, 0.15)';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = isCurrentlyActive ? 'rgba(255, 84, 36, 0.35)' : 'rgba(154, 152, 146, 0.18)';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // 2. Draw Secondary Ground Line
+      // Secondary control channel line
       ctx.beginPath();
-      ctx.moveTo(sender.x, sender.y + 16);
-      ctx.lineTo(receiver.x, receiver.y + 16);
-      ctx.strokeStyle = 'rgba(34, 197, 94, 0.18)';
+      ctx.moveTo(sender.x, sender.y + 14);
+      ctx.lineTo(receiver.x, receiver.y + 14);
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.22)';
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 6]);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // 3. Render Kinetic Packet Particles traversing the Quadratic Curve
+      // Moving packet indicators
       particles.forEach((p) => {
         if (isCurrentlyActive) {
-          p.progress += p.speed * (currentSpeed > 0 ? 1.4 : 0.4);
+          p.progress += p.speed * (currentSpeed > 0 ? 1.5 : 0.35);
           if (p.progress >= 1) p.progress = 0;
         }
 
@@ -105,65 +104,60 @@ export function NodeTopologyCanvas({
 
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx.fillStyle = isCurrentlyActive ? 'rgba(234, 140, 40, 0.95)' : 'rgba(156, 163, 175, 0.3)';
-        if (isCurrentlyActive) {
-          ctx.shadowColor = '#EA8C28';
-          ctx.shadowBlur = 6;
-        }
+        ctx.fillStyle = isCurrentlyActive ? 'rgba(255, 84, 36, 0.92)' : 'rgba(154, 152, 146, 0.3)';
         ctx.fill();
-        ctx.shadowBlur = 0;
       });
 
-      // 4. Render Sender Node (Left Pulse Ring)
-      const senderPulseRadius = 22 + Math.sin(pulse) * 4;
+      // Sender Node
+      const senderPulseRadius = 18 + Math.sin(pulse) * 3;
       ctx.beginPath();
       ctx.arc(sender.x, sender.y, senderPulseRadius, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(234, 140, 40, 0.35)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(255, 84, 36, 0.35)';
+      ctx.lineWidth = 1.25;
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(sender.x, sender.y, 9, 0, Math.PI * 2);
-      ctx.fillStyle = '#EA8C28';
+      ctx.arc(sender.x, sender.y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#FF5424';
       ctx.fill();
 
       ctx.font = '600 11px var(--font-mono, monospace)';
-      ctx.fillStyle = '#F3F4F6';
+      ctx.fillStyle = '#F3F2EE';
       ctx.textAlign = 'center';
-      ctx.fillText('Sender Node (Local)', sender.x, sender.y + 34);
+      ctx.fillText('LOCAL PEER', sender.x, sender.y + 34);
 
-      // 5. Render Receiver Node (Right Pulse Ring)
-      const receiverPulseRadius = 22 + Math.cos(pulse) * 4;
+      // Receiver Node
+      const receiverPulseRadius = 18 + Math.cos(pulse) * 3;
       ctx.beginPath();
       ctx.arc(receiver.x, receiver.y, receiverPulseRadius, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(34, 197, 94, 0.35)';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.25;
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(receiver.x, receiver.y, 9, 0, Math.PI * 2);
+      ctx.arc(receiver.x, receiver.y, 7, 0, Math.PI * 2);
       ctx.fillStyle = '#22C55E';
       ctx.fill();
 
       ctx.font = '600 11px var(--font-mono, monospace)';
-      ctx.fillStyle = '#F3F4F6';
-      ctx.fillText(`Receiver Node (${Math.round(currentRtt)} ms)`, receiver.x, receiver.y + 34);
+      ctx.fillStyle = '#F3F2EE';
+      ctx.fillText(`REMOTE (${Math.round(currentRtt)} ms)`, receiver.x, receiver.y + 34);
 
-      // 6. Draw Center Flow Speed Badge
+      // Center Throughput Readout Badge
       const midX = logicalWidth * 0.5;
-      const midY = logicalHeight * 0.30;
-      ctx.fillStyle = 'rgba(12, 14, 18, 0.92)';
-      ctx.strokeStyle = isCurrentlyActive ? 'rgba(234, 140, 40, 0.5)' : 'rgba(75, 85, 99, 0.3)';
+      const midY = logicalHeight * 0.3;
+      ctx.fillStyle = '#131316';
+      ctx.strokeStyle = '#383842';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(midX - 75, midY - 14, 150, 28, 8);
+      ctx.roundRect(midX - 68, midY - 13, 136, 26, 6);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 11px var(--font-mono, monospace)';
+      ctx.fillStyle = '#F3F2EE';
+      ctx.font = '600 11px var(--font-mono, monospace)';
       const mbps = (currentSpeed / (1024 * 1024)).toFixed(1);
-      ctx.fillText(`${mbps} MB/s Direct Stream`, midX, midY + 4);
+      ctx.fillText(`${mbps} MB/s`, midX, midY + 4);
 
       animationFrameId = requestAnimationFrame(render);
     };
@@ -177,15 +171,15 @@ export function NodeTopologyCanvas({
   }, []);
 
   return (
-    <div className="w-full relative bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-4 overflow-hidden shadow-2xl">
-      <div className="flex items-center justify-between font-mono text-xs text-[var(--accent)] mb-2 px-2">
-        <span className="flex items-center gap-2 font-bold uppercase tracking-wider">
-          <span className="w-2 h-2 rounded-full bg-[var(--success)] animate-pulse" />
-          Kinetic WebRTC Topology
+    <div className="w-full relative bg-[var(--bg-inset)] border border-[var(--border-color)] rounded-lg p-3 overflow-hidden">
+      <div className="flex items-center justify-between font-mono text-[11px] text-[var(--text-secondary)] mb-2 px-1">
+        <span className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
+          <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
+          WebRTC Link Topology
         </span>
-        <span className="text-[var(--text-secondary)] text-[10px]">60fps Canvas Render</span>
+        <span className="text-[var(--text-muted)]">Direct SCTP</span>
       </div>
-      <canvas ref={canvasRef} className="w-full h-[220px] block rounded-xl bg-[var(--bg-main)]" />
+      <canvas ref={canvasRef} className="w-full h-[200px] block rounded-md bg-[var(--bg-main)]" />
     </div>
   );
 }

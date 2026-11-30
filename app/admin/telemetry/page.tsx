@@ -140,23 +140,27 @@ export default function AdminTelemetryPage() {
             </p>
           </div>
 
-          <form onSubmit={handleLogin} className="space-y-4 font-mono">
+          <form onSubmit={handleLogin} className="space-y-4">
+            <label htmlFor="admin-key-input" className="block text-xs font-medium text-[var(--text-primary)]">
+              Admin Secret Key
+            </label>
             <input
+              id="admin-key-input"
               type="password"
               placeholder="Enter Admin Secret Key"
               value={adminKey}
               onChange={(e) => setAdminKey(e.target.value)}
-              className="w-full px-4 py-3 rounded-lg bg-[var(--bg-main)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+              className="w-full px-4 py-3 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
 
-            {error && <p className="text-xs text-red-400 text-center">{error}</p>}
+            {error && <p className="text-xs text-[var(--error)] text-center">{error}</p>}
 
             <button
               type="submit"
               disabled={loading || !adminKey}
-              className="w-full py-3.5 rounded-lg bg-[var(--accent)] text-[var(--bg-main)] text-xs font-bold hover:opacity-90 transition-opacity glow-amber flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="w-full py-3 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-xs font-semibold hover:opacity-90 transition-opacity flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
-              <UserCheck className="w-4 h-4" />
+              <UserCheck className="w-4 h-4" weight="bold" />
               <span>{loading ? 'Authenticating...' : 'Unlock Telemetry Control'}</span>
             </button>
           </form>
@@ -230,10 +234,10 @@ export default function AdminTelemetryPage() {
 
               <button
                 onClick={() => setFilterEvent('room_created')}
-                className={`px-3 py-1.5 rounded text-xs font-bold cursor-pointer transition-colors ${
+                className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer transition-colors ${
                   filterEvent === 'room_created'
-                    ? 'bg-amber-500 text-black'
-                    : 'bg-[var(--bg-main)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--accent)] text-[#0B0B0D]'
+                    : 'bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 Created
@@ -288,10 +292,10 @@ export default function AdminTelemetryPage() {
                     <tr key={log.id} className="hover:bg-[var(--bg-main)] transition-colors">
                       <td className="py-3 px-3">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 w-fit ${
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 w-fit ${
                             log.event === 'transfer_completed'
-                              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                              : 'bg-amber-500/10 text-amber-400 border border-amber-500/30'
+                              ? 'bg-emerald-500/10 text-[var(--success)] border border-emerald-500/30'
+                              : 'bg-[var(--accent-muted)] text-[var(--accent)] border border-[var(--accent)]/30'
                           }`}
                         >
                           {log.event === 'transfer_completed' ? (

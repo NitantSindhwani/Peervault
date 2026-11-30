@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import {
   ShieldCheck,
@@ -14,9 +14,20 @@ import {
   Clock,
   ArrowUpRight,
   ArrowDownLeft,
+  MagnifyingGlass,
+  DownloadSimple,
+  Trash,
+  Copy,
+  Check,
 } from '@phosphor-icons/react';
 import { sendTestWebhook } from '@/lib/notifications/webhook';
-import { getFileReceipts, type FileReceipt } from '@/lib/notifications/receipts';
+import {
+  getFileReceipts,
+  clearFileReceipts,
+  exportReceiptsAuditJson,
+  type FileReceipt,
+} from '@/lib/notifications/receipts';
+import { formatBytes } from '@/lib/utils/format';
 import { PLAN_CATALOG, isBillingEnforced, checkFeatureAccess } from '@/lib/billing/entitlements';
 
 export default function DashboardPage() {
@@ -28,6 +39,40 @@ export default function DashboardPage() {
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookTestFeedback, setWebhookTestFeedback] = useState<{ success: boolean; msg: string } | null>(null);
   const [receipts, setReceipts] = useState<FileReceipt[]>([]);
+  const [receiptQuery, setReceiptQuery] = useState('');
+  const [receiptFilter, setReceiptFilter] = useState<'all' | 'sent' | 'received'>('all');
+  const [copiedReceiptId, setCopiedReceiptId] = useState<string | null>(null);
+
+  const filteredReceipts = useMemo(() => {
+    const q = receiptQuery.trim().toLowerCase();
+    return receipts.filter((rcpt) => {
+      if (receiptFilter !== 'all' && rcpt.type !== receiptFilter) return false;
+      if (!q) return true;
+      return (
+        rcpt.fileName.toLowerCase().includes(q) ||
+        rcpt.merkleRoot.toLowerCase().includes(q)
+      );
+    });
+  }, [receipts, receiptQuery, receiptFilter]);
+
+  const handleExportAuditJson = () => {
+    if (receipts.length === 0) return;
+    const jsonStr = exportReceiptsAuditJson(receipts);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `peervault_audit_ledger_${Date.now()}.json`;
+    a.click();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch {}
+    }, 1000);
+  };
+
+  const handleClearReceipts = () => {
+    clearFileReceipts();
+    setReceipts([]);
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -248,19 +293,75 @@ export default function DashboardPage() {
           </div>
 
           <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] pb-3">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[var(--success)]" weight="bold" />
                 <h2 className="font-bold text-base text-[var(--text-primary)] font-display">
                   Cryptographic Transfer Receipts
                 </h2>
               </div>
-              <span className="font-mono text-[10px] text-[var(--success)] font-semibold uppercase">BLAKE3 Audited</span>
+              <div className="flex items-center gap-2">
+                {receipts.length > 0 && (
+                  <>
+                    <button
+                      id="export-receipts-btn"
+                      type="button"
+                      onClick={handleExportAuditJson}
+                      className="px-2.5 py-1 rounded bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-[var(--accent)] font-mono text-[10px] text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
+                    >
+                      <DownloadSimple className="w-3 h-3 text-[var(--accent)]" />
+                      <span>Export JSON</span>
+                    </button>
+                    <button
+                      id="clear-receipts-btn"
+                      type="button"
+                      onClick={handleClearReceipts}
+                      className="px-2.5 py-1 rounded bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-red-500/40 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--error)] flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash className="w-3 h-3" />
+                      <span>Clear</span>
+                    </button>
+                  </>
+                )}
+                <span className="font-mono text-[10px] text-[var(--success)] font-semibold uppercase">BLAKE3 Audited</span>
+              </div>
             </div>
 
-            {receipts.length > 0 ? (
-              <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1 font-mono text-xs">
-                {receipts.map((rcpt) => (
+            {receipts.length > 0 && (
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <MagnifyingGlass className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="receipt-search-input"
+                    type="text"
+                    value={receiptQuery}
+                    onChange={(e) => setReceiptQuery(e.target.value)}
+                    placeholder="Filter by filename or Merkle root..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+                <div className="flex items-center gap-1 font-mono text-[11px]">
+                  {(['all', 'sent', 'received'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setReceiptFilter(tab)}
+                      className={`px-2.5 py-1.5 rounded-md border capitalize cursor-pointer transition-colors ${
+                        receiptFilter === tab
+                          ? 'bg-[var(--accent)] text-[#0B0B0D] border-[var(--accent)] font-semibold'
+                          : 'bg-[var(--bg-inset)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {filteredReceipts.length > 0 ? (
+              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 font-mono text-xs">
+                {filteredReceipts.map((rcpt) => (
                   <div key={rcpt.id} className="bg-[var(--bg-inset)] p-3 rounded-md border border-[var(--border-color)] space-y-1.5">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-[var(--text-primary)] font-semibold truncate max-w-[200px]">
@@ -276,14 +377,37 @@ export default function DashboardPage() {
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-                      <span>{(rcpt.fileSize / (1024 * 1024)).toFixed(2)} MB · {new Date(rcpt.timestamp).toLocaleDateString()}</span>
-                      <span className="text-[var(--success)]">Verified</span>
+                      <span>{formatBytes(rcpt.fileSize)} · {new Date(rcpt.timestamp).toLocaleDateString()}</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(rcpt.merkleRoot);
+                            setCopiedReceiptId(rcpt.id);
+                            setTimeout(() => setCopiedReceiptId(null), 1500);
+                          }}
+                          className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedReceiptId === rcpt.id ? <Check className="w-3 h-3 text-[var(--success)]" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedReceiptId === rcpt.id ? 'Copied' : 'Hash'}</span>
+                        </button>
+                        <Link
+                          href={`/verify?root=${encodeURIComponent(rcpt.merkleRoot)}`}
+                          className="text-[var(--accent)] hover:underline"
+                        >
+                          Verify
+                        </Link>
+                      </div>
                     </div>
                     <div className="text-[10px] text-[var(--text-muted)] truncate">
                       Root: {rcpt.merkleRoot}
                     </div>
                   </div>
                 ))}
+              </div>
+            ) : receipts.length > 0 ? (
+              <div className="bg-[var(--bg-inset)] p-5 rounded-md border border-[var(--border-color)] text-center text-xs text-[var(--text-secondary)]">
+                No receipts match the active search or direction filter.
               </div>
             ) : (
               <div className="bg-[var(--bg-inset)] p-6 rounded-md border border-[var(--border-color)] space-y-2.5 text-center">

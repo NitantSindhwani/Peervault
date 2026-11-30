@@ -7,25 +7,44 @@
  * - Huge Files (2 GB – 100+ GB): Native File System Access API & IndexedDB Chunk Slicing.
  */
 
+import { sanitizeFilename } from '@/lib/utils/format';
+
 export type DiskWriterTier = 'memory_blob' | 'indexeddb_paging' | 'direct_fs' | 'opfs';
 
 const DB_NAME = 'peervault_disk_writer_db';
 const DB_VERSION = 3;
 const STORE_NAME = 'chunks';
 
+interface DiskChunkRecord {
+  id: string;
+  streamId: string;
+  chunkIndex: number;
+  data: ArrayBuffer;
+}
+
+interface WritableHandleLike {
+  createWritable?: () => Promise<FileSystemWritableFileStream>;
+  getFile?: () => Promise<File>;
+  name?: string;
+}
+
 function openDiskDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !('indexedDB' in window)) {
       return reject(new Error('IndexedDB not supported'));
     }
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = (e: any) => {
-      const db = e.target.result;
-      let store: any;
+    const request: IDBOpenDBRequest = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = (e: IDBVersionChangeEvent) => {
+      const target = e.target as IDBOpenDBRequest | null;
+      const db = target?.result;
+      if (!db) return;
+      let store: IDBObjectStore;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      } else if (target.transaction) {
+        store = target.transaction.objectStore(STORE_NAME);
       } else {
-        store = e.target.transaction.objectStore(STORE_NAME);
+        return;
       }
       if (!store.indexNames.contains('streamId')) {
         store.createIndex('streamId', 'streamId', { unique: false });
@@ -34,8 +53,8 @@ function openDiskDB(): Promise<IDBDatabase> {
         store.createIndex('chunkIndex', 'chunkIndex', { unique: false });
       }
     };
-    request.onsuccess = (e: any) => resolve(e.target.result);
-    request.onerror = (e: any) => reject(e.target.error);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
 }
 
@@ -52,22 +71,22 @@ export class DiskWriter {
   // packet is normally shorter, so offset-derived keys corrupt its sort order.
   private memoryChunksMap = new Map<number, ArrayBuffer>();
   private useDBPaging: boolean = true;
-  private fileHandle: any = null;
-  private writableStream: any = null;
-  private opfsFileHandle: any = null;
+  private fileHandle: WritableHandleLike | null = null;
+  private writableStream: FileSystemWritableFileStream | null = null;
+  private opfsFileHandle: WritableHandleLike | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private dbQueue: Promise<void> = Promise.resolve();
 
   constructor(fileName: string, fileSize: number, mimeType?: string) {
-    this.fileName = fileName;
+    this.fileName = sanitizeFilename(fileName);
     this.fileSize = fileSize;
     this.totalSize = fileSize;
     this.mimeType = mimeType && mimeType !== 'application/octet-stream'
       ? mimeType
-      : this.inferMimeType(fileName);
+      : this.inferMimeType(this.fileName);
     this.streamId = `pv_str_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-    // Memory Blob fallback for files ≤ 128MB — fast in-memory assembly with zero disk overhead
+    // Memory Blob fallback for files <= 128MB — fast in-memory assembly with zero disk overhead
     if (fileSize <= 128 * 1024 * 1024) {
       this.tier = 'memory_blob';
       this.useDBPaging = false;
@@ -91,7 +110,8 @@ export class DiskWriter {
     return blob;
   }
 
-  private async readHandleWithRetry(handle: any): Promise<Blob | null> {
+  private async readHandleWithRetry(handle: WritableHandleLike): Promise<Blob | null> {
+    if (typeof handle.getFile !== 'function') return null;
     const delays = [60, 140, 300, 500];
     for (const delay of delays) {
       try {
@@ -160,9 +180,9 @@ export class DiskWriter {
 
   public setFileName(name: string, mime?: string): void {
     if (name) {
-      this.fileName = name;
+      this.fileName = sanitizeFilename(name);
     }
-    const inferred = name ? this.inferMimeType(name) : '';
+    const inferred = this.fileName ? this.inferMimeType(this.fileName) : '';
     if (mime && mime !== 'application/octet-stream' && mime.trim() !== '') {
       this.mimeType = mime;
     } else if (inferred && inferred !== 'application/octet-stream') {
@@ -198,8 +218,8 @@ export class DiskWriter {
     }
   }
 
-  public async init(fileHandle?: any): Promise<boolean> {
-    if (fileHandle) {
+  public async init(fileHandle?: WritableHandleLike): Promise<boolean> {
+    if (fileHandle && typeof fileHandle.createWritable === 'function') {
       try {
         this.fileHandle = fileHandle;
         this.writableStream = await fileHandle.createWritable();
@@ -242,7 +262,8 @@ export class DiskWriter {
 
     if (this.useDBPaging) {
       try {
-        await openDiskDB();
+        const db = await openDiskDB();
+        db.close();
         return true;
       } catch {
         this.useDBPaging = false;
@@ -382,20 +403,21 @@ export class DiskWriter {
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const store = tx.objectStore(STORE_NAME);
-          
-          let request: any;
+
+          let request: IDBRequest<IDBCursorWithValue | null>;
           if (store.indexNames.contains('streamId')) {
             const index = store.index('streamId');
             request = index.openCursor(IDBKeyRange.only(this.streamId));
           } else {
             request = store.openCursor();
           }
-          
-          request.onsuccess = (e: any) => {
-            const cursor = e.target.result;
+
+          request.onsuccess = (e: Event) => {
+            const cursor = (e.target as IDBRequest<IDBCursorWithValue | null> | null)?.result;
             if (cursor) {
-              if (cursor.value.streamId === this.streamId) {
-                chunkMap.set(cursor.value.chunkIndex, cursor.value.data);
+              const rec = cursor.value as DiskChunkRecord;
+              if (rec.streamId === this.streamId) {
+                chunkMap.set(rec.chunkIndex, rec.data);
               }
               cursor.continue();
             } else {

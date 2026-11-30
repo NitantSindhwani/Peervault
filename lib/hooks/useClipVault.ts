@@ -263,6 +263,7 @@ export function useClipVault(initialPairId?: string) {
   useEffect(() => {
     if (!initialPairId) return;
 
+    const targetPairId = String(initialPairId);
     let active = true;
     queueMicrotask(() => {
       if (active) {
@@ -271,7 +272,7 @@ export function useClipVault(initialPairId?: string) {
       }
     });
 
-    async function joinAsReceiver(targetPairId: string) {
+    void (async () => {
       try {
         await prefetchRuntimeIceServers(300);
         const keyPair = await generateECDHKeyPair();
@@ -411,9 +412,7 @@ export function useClipVault(initialPairId?: string) {
           setStatus('error');
         }
       }
-    }
-
-    void joinAsReceiver(initialPairId);
+    })();
 
     return () => {
       active = false;

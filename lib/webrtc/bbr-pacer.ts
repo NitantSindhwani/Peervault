@@ -22,7 +22,7 @@ export class BBRPacer {
   private minRtt: number = Infinity;
   private maxDeliveryRate: number = 0; // Bytes per ms
   private pacingGain: number = 1.25; // 1.25 in STARTUP
-  private pingIntervalTimer: any = null;
+  private pingIntervalTimer: ReturnType<typeof setInterval> | null = null;
   private onMetricsUpdate?: (metrics: BBRMetrics) => void;
 
   constructor(onMetricsUpdate?: (metrics: BBRMetrics) => void) {

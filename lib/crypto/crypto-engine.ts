@@ -24,7 +24,12 @@ export async function generateECDHKeyPair(): Promise<KeyPairResult> {
     if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
       window.crypto.getRandomValues(rawPublicKey.subarray(1));
     }
-    const dummyKey = { type: 'public', extractable: true, algorithm: { name: 'ECDH' }, usages: [] } as any;
+    const dummyKey = {
+      type: 'public',
+      extractable: true,
+      algorithm: { name: 'ECDH' },
+      usages: [],
+    } as unknown as CryptoKey;
     return {
       publicKey: dummyKey,
       privateKey: dummyKey,

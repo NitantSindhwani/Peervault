@@ -184,25 +184,28 @@ export function createReceiverPeerConnection(
 export async function getSelectedCandidatePairType(pc: RTCPeerConnection): Promise<'direct_host' | 'stun_reflected' | 'turn_relay' | 'unknown'> {
   try {
     const stats = await pc.getStats();
-    let selectedPair: any = null;
+    let selectedPair: RTCIceCandidatePairStats | null = null;
 
     stats.forEach((report) => {
-      if (report.type === 'transport' && report.selectedCandidatePairId) {
-        selectedPair = stats.get(report.selectedCandidatePairId);
+      if (report.type === 'transport' && (report as RTCTransportStats).selectedCandidatePairId) {
+        const pair = stats.get((report as RTCTransportStats).selectedCandidatePairId!);
+        if (pair) selectedPair = pair as RTCIceCandidatePairStats;
       }
     });
 
     if (!selectedPair) {
       stats.forEach((report) => {
-        if (report.type === 'candidate-pair' && report.state === 'succeeded' && report.nominated) {
-          selectedPair = report;
+        const pairReport = report as RTCIceCandidatePairStats;
+        if (pairReport.type === 'candidate-pair' && pairReport.state === 'succeeded' && pairReport.nominated) {
+          selectedPair = pairReport;
         }
       });
     }
 
     if (selectedPair) {
-      const localCand = stats.get(selectedPair.localCandidateId);
-      const remoteCand = stats.get(selectedPair.remoteCandidateId);
+      const pair = selectedPair as RTCIceCandidatePairStats;
+      const localCand = pair.localCandidateId ? (stats.get(pair.localCandidateId) as { candidateType?: string } | undefined) : undefined;
+      const remoteCand = pair.remoteCandidateId ? (stats.get(pair.remoteCandidateId) as { candidateType?: string } | undefined) : undefined;
 
       if (localCand && remoteCand) {
         if (localCand.candidateType === 'relay' || remoteCand.candidateType === 'relay') {

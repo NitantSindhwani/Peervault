@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getRuntimeEnvVar } from '@/lib/cloudflare/env';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,9 +16,9 @@ export async function GET() {
   let turnConfigured = false;
 
   // Option 1: Static / metered TURN server configured via server env vars
-  const turnUrlsRaw = process.env.TURN_URLS;
-  const turnUser = process.env.TURN_USERNAME;
-  const turnCred = process.env.TURN_CREDENTIAL;
+  const turnUrlsRaw = getRuntimeEnvVar('TURN_URLS');
+  const turnUser = getRuntimeEnvVar('TURN_USERNAME');
+  const turnCred = getRuntimeEnvVar('TURN_CREDENTIAL');
 
   if (turnUrlsRaw && turnUser && turnCred) {
     const urls = turnUrlsRaw
@@ -35,8 +36,8 @@ export async function GET() {
   }
 
   // Option 2: Cloudflare Calls ephemeral TURN credentials (1h TTL)
-  const cfTurnId = process.env.CF_TURN_TOKEN_ID;
-  const cfTurnToken = process.env.CF_TURN_API_TOKEN;
+  const cfTurnId = getRuntimeEnvVar('CF_TURN_TOKEN_ID');
+  const cfTurnToken = getRuntimeEnvVar('CF_TURN_API_TOKEN');
   if (!turnConfigured && cfTurnId && cfTurnToken) {
     try {
       const controller = new AbortController();

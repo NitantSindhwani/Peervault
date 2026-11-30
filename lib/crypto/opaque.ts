@@ -15,14 +15,25 @@ export interface OpaqueSessionResult {
   finishMessage: string;
 }
 
-let opaqueInstance: any = null;
+interface OpaqueClientInstance {
+  registerInit(password: Uint8Array): Promise<{ request?: ArrayLike<number> }>;
+  authInit(password: Uint8Array): Promise<{ request?: ArrayLike<number> }>;
+}
+
+interface OpaqueModuleShape {
+  OpaqueClient?: new (suite: unknown) => OpaqueClientInstance;
+  DefaultSuite?: unknown;
+  ristretto255_SHA512?: unknown;
+}
+
+let opaqueInstance: OpaqueModuleShape | null = null;
 
 /**
  * Lazy load OPAQUE WASM package on demand
  */
-export async function getOpaqueEngine() {
+export async function getOpaqueEngine(): Promise<OpaqueModuleShape> {
   if (!opaqueInstance) {
-    opaqueInstance = await import('@cloudflare/opaque-ts');
+    opaqueInstance = (await import('@cloudflare/opaque-ts')) as unknown as OpaqueModuleShape;
   }
   return opaqueInstance;
 }
@@ -34,12 +45,12 @@ export async function createOpaqueRegistration(passphrase: string): Promise<{ re
   const opaque = await getOpaqueEngine();
   const encoder = new TextEncoder();
   const pwd = encoder.encode(passphrase);
-  
+
   if (opaque.OpaqueClient) {
     const client = new opaque.OpaqueClient(opaque.DefaultSuite || opaque.ristretto255_SHA512);
     const clientReg = await client.registerInit(pwd);
     const requestHex = Array.from(clientReg.request || new Uint8Array(32))
-      .map((b: any) => b.toString(16).padStart(2, '0'))
+      .map((b: number) => b.toString(16).padStart(2, '0'))
       .join('');
     return { requestHex };
   }
@@ -65,7 +76,7 @@ export async function startOpaqueLogin(passphrase: string): Promise<{ startReque
     const client = new opaque.OpaqueClient(opaque.DefaultSuite || opaque.ristretto255_SHA512);
     const loginInit = await client.authInit(pwd);
     const startRequestHex = Array.from(loginInit.request || new Uint8Array(32))
-      .map((b: any) => b.toString(16).padStart(2, '0'))
+      .map((b: number) => b.toString(16).padStart(2, '0'))
       .join('');
     return { startRequestHex };
   }

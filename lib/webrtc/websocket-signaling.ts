@@ -35,12 +35,19 @@ const ACTIONS = [
   'msg',
 ];
 
+export interface SignalingEnvelope {
+  action?: string;
+  roomId?: string;
+  ts?: number;
+  [key: string]: unknown;
+}
+
 export class WebSocketSignaler {
   private sockets: { ws: WebSocket; url: string }[] = [];
   private bc: BroadcastChannel | null = null;
   private roomId: string;
   private roomTag: string;
-  private onMessageCallback: (data: any) => void;
+  private onMessageCallback: (data: SignalingEnvelope) => void;
   private isClosed: boolean = false;
   private storageHandler: ((e: StorageEvent) => void) | null = null;
   private relayAttempts = new Map<string, number>();
@@ -52,7 +59,7 @@ export class WebSocketSignaler {
   private privKey: Uint8Array;
   private pubKeyHex: string;
 
-  constructor(roomId: string, onMessage: (data: any) => void) {
+  constructor(roomId: string, onMessage: (data: SignalingEnvelope) => void) {
     this.roomId = roomId.replace(/[^a-zA-Z0-9_-]/g, '');
     this.roomTag = `pv_${this.roomId}`;
     this.onMessageCallback = onMessage;
@@ -177,7 +184,7 @@ export class WebSocketSignaler {
     } catch {}
   }
 
-  public send(payload: any): void {
+  public send(payload: SignalingEnvelope): void {
     const fullMessage = { roomId: this.roomId, ...payload, ts: Date.now() };
 
     // Layer 1: BroadcastChannel

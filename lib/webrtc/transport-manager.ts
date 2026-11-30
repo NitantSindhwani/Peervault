@@ -11,13 +11,22 @@ export type TransportType = 'webrtc' | 'webtransport' | 'websocket';
 
 export interface TransportMessage {
   type: string;
-  payload?: any;
+  payload?: unknown;
+}
+
+interface WebTransportSession {
+  ready: Promise<void>;
+  datagrams: {
+    readable: ReadableStream<Uint8Array>;
+    writable: WritableStream<Uint8Array>;
+  };
+  close: () => void;
 }
 
 export class TransportManager {
   private activeType: TransportType = 'webrtc';
   private dataChannel: RTCDataChannel | null = null;
-  private webTransport: any = null;
+  private webTransport: WebTransportSession | null = null;
   private webSocket: WebSocket | null = null;
   private onMessageCallback?: (msg: ArrayBuffer | string) => void;
   private onStatusChange?: (type: TransportType, connected: boolean) => void;
@@ -60,8 +69,11 @@ export class TransportManager {
     }
 
     try {
-      // @ts-ignore
-      const transport = new WebTransport(url);
+      const WebTransportCtor = (
+        window as unknown as { WebTransport?: new (url: string) => WebTransportSession }
+      ).WebTransport;
+      if (!WebTransportCtor) return false;
+      const transport = new WebTransportCtor(url);
       await transport.ready;
       this.webTransport = transport;
       this.activeType = 'webtransport';
@@ -85,7 +97,7 @@ export class TransportManager {
         const { value, done } = await reader.read();
         if (done) break;
         if (value && this.onMessageCallback) {
-          this.onMessageCallback(value.buffer);
+          this.onMessageCallback(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer);
         }
       }
     } catch (err) {
@@ -116,7 +128,11 @@ export class TransportManager {
    */
   public send(data: string | ArrayBuffer): void {
     if (this.activeType === 'webrtc' && this.dataChannel?.readyState === 'open') {
-      this.dataChannel.send(data as any);
+      if (typeof data === 'string') {
+        this.dataChannel.send(data);
+      } else {
+        this.dataChannel.send(data);
+      }
     } else if (this.activeType === 'webtransport' && this.webTransport?.datagrams?.writable) {
       const writer = this.webTransport.datagrams.writable.getWriter();
       const payload = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);

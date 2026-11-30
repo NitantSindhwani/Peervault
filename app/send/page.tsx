@@ -384,10 +384,10 @@ export default function SendPage() {
       setIsZipping(false);
       sfx.playSuccess();
       void startSender(packagedFile);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Packaging failure:', err);
       setIsZipping(false);
-      setFileError(err?.message || 'Failed to package batch files.');
+      setFileError(err instanceof Error ? err.message : 'Failed to package batch files.');
     }
   };
 

@@ -26,7 +26,8 @@ import { WebSocketSignaler } from '@/lib/webrtc/websocket-signaling';
 import { MediaPlayer } from '@/components/MediaPlayer';
 import { ArchiveExplorer } from '@/components/ArchiveExplorer';
 import { QRScannerModal } from '@/components/QRScannerModal';
-import { formatBytes } from '@/lib/utils/format';
+import { formatBytes, sanitizeFilename } from '@/lib/utils/format';
+import Link from 'next/link';
 
 export default function ReceivePage() {
   const routeParams = useParams();
@@ -199,9 +200,13 @@ export default function ReceivePage() {
     const cert = {
       transfer_id: `tr_${Math.random().toString(36).substring(2, 10)}`,
       room_id: roomId,
-      file_name: receivedFileName || offerPayload?.fileName || 'SharedFile',
+      file_name: sanitizeFilename(receivedFileName || offerPayload?.fileName || 'SharedFile'),
       file_size_bytes: telemetry.totalBytes || offerPayload?.fileSize || 0,
+      chunk_size_bytes: telemetry.chunkSizeBytes || 65408,
       merkle_root_blake3: realHash,
+      merkle_verified: merkleVerified === 'verified',
+      encryption_mode: encryptionMode,
+      sas_code: securityCode || null,
       completed_at: new Date().toISOString(),
       server_signature_ed25519: null,
       webauthn_biometric_attestation: attestation
@@ -230,7 +235,7 @@ export default function ReceivePage() {
   if (rawName === 'Incoming Transfer File' && offerPayload?.fileName) {
     rawName = offerPayload.fileName;
   }
-  const fileName = rawName;
+  const fileName = rawName === 'Incoming Transfer File' ? rawName : sanitizeFilename(rawName);
   const effectiveMime = receivedMimeType && receivedMimeType !== 'application/octet-stream'
     ? receivedMimeType
     : (offerPayload?.mimeType || '');
@@ -661,14 +666,23 @@ export default function ReceivePage() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={downloadCertificate}
-              className="w-full py-3 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--accent)] text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <FileText className="w-4 h-4 text-[var(--accent)]" weight="bold" />
-              <span>Download Delivery Receipt (JSON)</span>
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={downloadCertificate}
+                className="w-full py-3 rounded-md bg-[var(--bg-inset)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--accent)] text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <FileText className="w-4 h-4 text-[var(--accent)]" weight="bold" />
+                <span>Download Delivery Receipt (JSON)</span>
+              </button>
+              <Link
+                href={telemetry.merkleRoot ? `/verify?root=${encodeURIComponent(telemetry.merkleRoot)}` : '/verify'}
+                className="w-full py-3 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] text-xs font-semibold transition-colors flex items-center justify-center gap-2"
+              >
+                <ShieldCheck className="w-4 h-4 text-[var(--success)]" weight="bold" />
+                <span>Audit File on Verifier</span>
+              </Link>
+            </div>
           </div>
         </div>
       )}

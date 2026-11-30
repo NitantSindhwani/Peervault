@@ -48,7 +48,7 @@ export async function stripFileMetadata(
 
   if (mimeType.includes('pdf')) {
     try {
-      const pdfDoc = await PDFDocument.load(buffer);
+      const pdfDoc = await PDFDocument.load(buffer, { updateMetadata: false });
       pdfDoc.setTitle('');
       pdfDoc.setAuthor('');
       pdfDoc.setSubject('');
@@ -59,7 +59,10 @@ export async function stripFileMetadata(
       pdfDoc.setModificationDate(new Date(0));
 
       const pdfBytes = await pdfDoc.save();
-      const cleanedBuffer = pdfBytes.buffer as ArrayBuffer;
+      const cleanedBuffer = pdfBytes.buffer.slice(
+        pdfBytes.byteOffset,
+        pdfBytes.byteOffset + pdfBytes.byteLength
+      ) as ArrayBuffer;
       removedFields.push('PDF Author', 'PDF Creator/Producer', 'Subject & Keywords', 'Creation/Modification Dates');
 
       return {

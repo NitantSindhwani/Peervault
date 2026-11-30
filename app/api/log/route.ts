@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { getKVBinding, getRuntimeEnvVar } from '@/lib/cloudflare/env';
 
 export const dynamic = 'force-dynamic';
+const KV_AUDIT_KEY = '_peervault_audit_logs_v1';
+const KV_AUDIT_TTL_SEC = 86400;
 
 export interface AuditLogEvent {
   id: string;
@@ -86,7 +89,19 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
+    const kv = getKVBinding('SIGNAL_KV');
+    if (kv) {
+      try {
+        const existingRaw = await kv.get(KV_AUDIT_KEY, 'text');
+        const existing: AuditLogEvent[] = existingRaw ? (JSON.parse(existingRaw) as AuditLogEvent[]) : [];
+        const merged = [logEntry, ...existing].slice(0, 100);
+        await kv.put(KV_AUDIT_KEY, JSON.stringify(merged), { expirationTtl: KV_AUDIT_TTL_SEC });
+      } catch {
+        // Non-fatal if KV write fails
+      }
+    }
+
+    const webhookUrl = getRuntimeEnvVar('DISCORD_WEBHOOK_URL');
     if (webhookUrl && (rawEvent === 'room_created' || rawEvent === 'transfer_completed')) {
       const isComplete = rawEvent === 'transfer_completed';
       const color = isComplete ? 0x22c55e : 0xff5424;
@@ -128,22 +143,48 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const secretKey = request.headers.get('x-admin-key') || searchParams.get('key');
 
-  const expectedKey = process.env.ADMIN_TELEMETRY_SECRET;
+  const expectedKey = getRuntimeEnvVar('ADMIN_TELEMETRY_SECRET');
 
   if (!expectedKey || secretKey !== expectedKey) {
     return NextResponse.json({ error: 'Unauthorized Access' }, { status: 401 });
   }
 
-  const activeRooms = Array.from(activeRoomsMap.values());
-  const totalBytesStreamed = adminLogsQueue
+  let mergedLogs = [...adminLogsQueue];
+  const kv = getKVBinding('SIGNAL_KV');
+  if (kv) {
+    try {
+      const existingRaw = await kv.get(KV_AUDIT_KEY, 'text');
+      if (existingRaw) {
+        const kvLogs = JSON.parse(existingRaw) as AuditLogEvent[];
+        const seenIds = new Set(mergedLogs.map((l) => l.id));
+        for (const item of kvLogs) {
+          if (!seenIds.has(item.id)) {
+            mergedLogs.push(item);
+          }
+        }
+        mergedLogs = mergedLogs.slice(0, 200);
+      }
+    } catch {
+      // Fallback to in-memory isolate queue
+    }
+  }
+
+  const roomMap = new Map(activeRoomsMap);
+  for (const item of mergedLogs) {
+    if (item.roomId && item.roomId !== 'unknown' && !roomMap.has(item.roomId)) {
+      roomMap.set(item.roomId, item);
+    }
+  }
+  const activeRooms = Array.from(roomMap.values());
+  const totalBytesStreamed = mergedLogs
     .filter((l) => l.event === 'transfer_completed')
     .reduce((acc, l) => acc + l.fileSize, 0);
 
   return NextResponse.json({
-    totalLogsCount: adminLogsQueue.length,
+    totalLogsCount: mergedLogs.length,
     activeTransfersCount: activeRooms.length,
     totalBytesStreamed,
     activeRooms,
-    logs: adminLogsQueue,
+    logs: mergedLogs,
   });
 }

@@ -51,7 +51,7 @@ export async function createDeliveryAttestation(
         { alg: -257, type: 'public-key' }, // RS256
       ],
       authenticatorSelection: {
-        authenticatorAttachment: 'cross-platform', // TouchID, YubiKey, FaceID
+        // Omit authenticatorAttachment restriction so Touch ID, Windows Hello, Face ID, and YubiKey all work
         userVerification: 'preferred',
       },
       timeout: 60000,
@@ -59,29 +59,37 @@ export async function createDeliveryAttestation(
 
     const credential = (await navigator.credentials.create({
       publicKey: publicKeyOptions,
-    })) as PublicKeyCredential;
+    })) as PublicKeyCredential | null;
 
     if (!credential) return null;
 
-    const rawResponse = credential.response as AuthenticatorAttestationResponse;
+    type ExtendedAuthenticatorResponse = AuthenticatorAttestationResponse & {
+      getAuthenticatorData?: () => ArrayBuffer;
+      authenticatorData?: ArrayBuffer;
+      signature?: ArrayBuffer;
+    };
+
+    const rawResponse = credential.response as ExtendedAuthenticatorResponse;
     const credIdHex = Array.from(new Uint8Array(credential.rawId))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
-    const authDataBuffer = typeof (rawResponse as any).getAuthenticatorData === 'function'
-      ? (rawResponse as any).getAuthenticatorData()
-      : (rawResponse as any).authenticatorData || new Uint8Array(0);
+    const authDataBuffer =
+      typeof rawResponse.getAuthenticatorData === 'function'
+        ? rawResponse.getAuthenticatorData()
+        : rawResponse.authenticatorData || new ArrayBuffer(0);
 
     const authDataHex = Array.from(new Uint8Array(authDataBuffer))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
     const clientDataJSON = new TextDecoder().decode(rawResponse.clientDataJSON);
 
-    const sigBuffer = (rawResponse as any).signature || (rawResponse as any).attestationObject;
-    const signatureHex = sigBuffer && sigBuffer.byteLength > 0
-      ? Array.from(new Uint8Array(sigBuffer))
-          .map((b) => b.toString(16).padStart(2, '0'))
-          .join('')
-      : credIdHex;
+    const sigBuffer = rawResponse.signature || rawResponse.attestationObject;
+    const signatureHex =
+      sigBuffer && sigBuffer.byteLength > 0
+        ? Array.from(new Uint8Array(sigBuffer))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('')
+        : credIdHex;
 
     return {
       credentialId: credIdHex,

@@ -134,33 +134,31 @@ export function CountUp({
   const reduce = useReducedMotion();
 
   useEffect(() => {
-    if (!isInView) return;
-    if (reduce) {
-      setCount(to);
-      return;
-    }
+    if (!isInView || reduce) return;
 
     let startTime: number | null = null;
+    let rafId = 0;
 
     const animateCount = (timestamp: number) => {
       if (!startTime) startTime = timestamp;
       const progress = Math.min((timestamp - startTime) / (duration * 1000), 1);
-      
+
       // Easing function: easeOutExpo
       const easeProgress = progress === 1 ? 1 : 1 - Math.pow(2, -10 * progress);
       const currentVal = from + (to - from) * easeProgress;
-      
+
       setCount(currentVal);
 
       if (progress < 1) {
-        requestAnimationFrame(animateCount);
+        rafId = requestAnimationFrame(animateCount);
       }
     };
 
-    requestAnimationFrame(animateCount);
+    rafId = requestAnimationFrame(animateCount);
+    return () => cancelAnimationFrame(rafId);
   }, [isInView, to, from, duration, reduce]);
 
-  const formattedCount = count.toFixed(decimals);
+  const formattedCount = (isInView && reduce ? to : count).toFixed(decimals);
 
   return (
     <span ref={elementRef} className={className}>

@@ -1,3 +1,5 @@
+import { getRuntimeEnvVar } from '@/lib/cloudflare/env';
+
 /**
  * PeerVault Modular Plan & Entitlement Architecture
  *
@@ -113,7 +115,7 @@ export const FEATURE_TIER_REQUIREMENTS: Record<FeatureKey, PlanTier> = {
  * (or per-user license token verification once billing checkout is enabled).
  */
 export function isBillingEnforced(): boolean {
-  return process.env.NEXT_PUBLIC_BILLING_ENFORCED === 'true';
+  return getRuntimeEnvVar('NEXT_PUBLIC_BILLING_ENFORCED') === 'true';
 }
 
 const TIER_RANK: Record<PlanTier, number> = {

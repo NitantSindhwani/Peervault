@@ -29,6 +29,9 @@ export function Footer() {
                 <Link href="/clip" className="hover:text-[var(--text-primary)] transition-colors">ClipVault Sync</Link>
               </li>
               <li>
+                <Link href="/verify" className="hover:text-[var(--text-primary)] transition-colors">BLAKE3 File Verifier</Link>
+              </li>
+              <li>
                 <Link href="/dashboard" className="hover:text-[var(--text-primary)] transition-colors">Transfer History</Link>
               </li>
               <li>

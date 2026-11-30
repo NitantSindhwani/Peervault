@@ -11,7 +11,7 @@
 export class KeepAliveManager {
   private audioContext: AudioContext | null = null;
   private oscillator: OscillatorNode | null = null;
-  private wakeLock: any = null;
+  private wakeLock: WakeLockSentinel | null = null;
   private isKeepAliveActive: boolean = false;
 
   /**
@@ -26,7 +26,9 @@ export class KeepAliveManager {
       const unlockAudio = () => {
         try {
           if (!this.audioContext) {
-            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+            const AudioCtx =
+              window.AudioContext ||
+              (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
             if (AudioCtx) {
               this.audioContext = new AudioCtx();
               this.oscillator = this.audioContext.createOscillator();
@@ -57,8 +59,8 @@ export class KeepAliveManager {
 
     // 2. Screen WakeLock API & visibilitychange listener
     try {
-      if ('wakeLock' in navigator && (navigator as any).wakeLock) {
-        this.wakeLock = await (navigator as any).wakeLock.request('screen');
+      if ('wakeLock' in navigator && navigator.wakeLock) {
+        this.wakeLock = await navigator.wakeLock.request('screen');
       }
     } catch {
       // WakeLock unavailable
@@ -76,8 +78,8 @@ export class KeepAliveManager {
           try { await this.wakeLock.release(); } catch {}
           this.wakeLock = null;
         }
-        if ('wakeLock' in navigator && (navigator as any).wakeLock) {
-          this.wakeLock = await (navigator as any).wakeLock.request('screen');
+        if ('wakeLock' in navigator && navigator.wakeLock) {
+          this.wakeLock = await navigator.wakeLock.request('screen');
         }
       } catch {}
     }

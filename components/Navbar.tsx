@@ -13,6 +13,7 @@ import {
   SpeakerSimpleSlash,
   QrCode,
   ArrowUpRight,
+  ShieldCheck,
 } from '@phosphor-icons/react';
 import { motion, AnimatePresence } from 'motion/react';
 import { soundEngine } from '@/lib/audio/sound-engine';
@@ -29,6 +30,7 @@ export function Navbar() {
   const navLinks = [
     { href: '/send', label: 'Send', icon: <ShareNetwork className="w-3.5 h-3.5" weight="bold" /> },
     { href: '/clip', label: 'Clipboard', icon: <Copy className="w-3.5 h-3.5" weight="bold" /> },
+    { href: '/verify', label: 'Verify', icon: <ShieldCheck className="w-3.5 h-3.5" weight="bold" /> },
     { href: '/dashboard', label: 'Dashboard', icon: <ChartLineUp className="w-3.5 h-3.5" weight="bold" /> },
   ];
 

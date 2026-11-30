@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { getKVBinding, type KVStoreBinding } from '@/lib/cloudflare/env';
 
 export const dynamic = 'force-dynamic';
 
@@ -111,25 +112,11 @@ function localSet(roomId: string, state: SignalState) {
   }, TTL_MS));
 }
 
-function getKV(): KVNamespace | null {
-  try {
-    const env = process.env as unknown as Record<string, unknown>;
-    if (env?.SIGNAL_KV) return env.SIGNAL_KV as KVNamespace;
-    const g = globalThis as unknown as {
-      SIGNAL_KV?: KVNamespace;
-      __env__?: { SIGNAL_KV?: KVNamespace };
-      env?: { SIGNAL_KV?: KVNamespace };
-    };
-    if (g?.SIGNAL_KV) return g.SIGNAL_KV;
-    if (g?.__env__?.SIGNAL_KV) return g.__env__.SIGNAL_KV;
-    if (g?.env?.SIGNAL_KV) return g.env.SIGNAL_KV;
-    return null;
-  } catch {
-    return null;
-  }
+function getKV(): KVStoreBinding | null {
+  return getKVBinding<KVStoreBinding>('SIGNAL_KV');
 }
 
-async function kvGet(kv: KVNamespace, roomId: string): Promise<SignalState> {
+async function kvGet(kv: KVStoreBinding, roomId: string): Promise<SignalState> {
   try {
     const raw = await kv.get(roomId, 'text');
     if (raw) return JSON.parse(raw) as SignalState;
@@ -137,7 +124,7 @@ async function kvGet(kv: KVNamespace, roomId: string): Promise<SignalState> {
   return { senderCandidates: [], receiverCandidates: [], updatedAt: Date.now() };
 }
 
-async function kvSet(kv: KVNamespace, roomId: string, state: SignalState) {
+async function kvSet(kv: KVStoreBinding, roomId: string, state: SignalState) {
   state.updatedAt = Date.now();
   try {
     await kv.put(roomId, JSON.stringify(state), { expirationTtl: TTL_SECONDS });
@@ -286,9 +273,4 @@ export async function POST(request: NextRequest) {
     const message = err instanceof Error ? err.message : 'Server error';
     return signalResponse({ error: message }, { status: 500 });
   }
-}
-
-interface KVNamespace {
-  get(key: string, type: 'text'): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
 }

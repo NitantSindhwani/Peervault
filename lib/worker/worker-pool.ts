@@ -79,7 +79,9 @@ export class WorkerPool {
         };
       `;
       const blob = new Blob([workerCode], { type: 'application/javascript' });
-      const worker = new Worker(URL.createObjectURL(blob));
+      const workerBlobUrl = URL.createObjectURL(blob);
+      const worker = new Worker(workerBlobUrl);
+      URL.revokeObjectURL(workerBlobUrl);
 
       worker.onmessage = (e: MessageEvent<WorkerTaskResponse>) => {
         const { id, error } = e.data;
@@ -114,7 +116,14 @@ export class WorkerPool {
       this.pendingTasks.set(id, { resolve, reject });
       const bufferCopy = task.buffer.slice(0);
       const transferables: ArrayBuffer[] = [bufferCopy];
-      const postData: any = { id, type: task.type, buffer: bufferCopy, iv: task.iv, mimeType: task.mimeType };
+      const postData: {
+        id: string;
+        type: WorkerTaskRequest['type'];
+        buffer: ArrayBuffer;
+        iv?: Uint8Array;
+        mimeType?: string;
+        rawKey?: ArrayBuffer;
+      } = { id, type: task.type, buffer: bufferCopy, iv: task.iv, mimeType: task.mimeType };
       // Export CryptoKey to raw ArrayBuffer for worker (CryptoKey is non-transferable)
       if (task.key) {
         try {

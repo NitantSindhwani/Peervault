@@ -175,10 +175,70 @@ export class MerkleTree {
   }
 
   private static hexToBytes(hex: string): Uint8Array {
-    const bytes = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < hex.length; i += 2) {
-      bytes[i / 2] = parseInt(hex.substring(i, i + 2), 16);
+    const clean = hex.trim();
+    const bytes = new Uint8Array(Math.floor(clean.length / 2));
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = parseInt(clean.substring(i * 2, i * 2 + 2), 16);
     }
     return bytes;
   }
+}
+
+export const PEERVAULT_DEFAULT_CHUNK_SIZE = 64 * 1024 - 128; // 65,408 bytes
+
+export interface FileMerkleResult {
+  merkleRoot: string;
+  totalChunks: number;
+  totalBytes: number;
+  chunkSizeBytes: number;
+}
+
+/**
+ * Computes the exact order-invariant BLAKE3 Merkle root for a Blob/File using
+ * PeerVault's streaming chunk boundaries so any downloaded file can be audited
+ * completely offline against a delivery certificate or telemetry root.
+ */
+export async function computeFileMerkleRoot(
+  blob: Blob,
+  chunkSizeBytes: number = PEERVAULT_DEFAULT_CHUNK_SIZE,
+  onProgress?: (processedChunks: number, totalChunks: number) => void
+): Promise<FileMerkleResult> {
+  const safeChunkSize = Math.max(1024, Math.floor(chunkSizeBytes));
+  const totalBytes = blob.size;
+  const tree = new MerkleTree();
+
+  if (totalBytes === 0) {
+    return {
+      merkleRoot: tree.getRoot(),
+      totalChunks: 0,
+      totalBytes: 0,
+      chunkSizeBytes: safeChunkSize,
+    };
+  }
+
+  const totalChunks = Math.ceil(totalBytes / safeChunkSize);
+  let offset = 0;
+  let index = 0;
+
+  while (offset < totalBytes) {
+    const slice = blob.slice(offset, offset + safeChunkSize);
+    const buffer = await slice.arrayBuffer();
+    tree.setLeaf(index, MerkleTree.hashChunk(buffer));
+    offset += slice.size;
+    index += 1;
+
+    if (onProgress && (index % 16 === 0 || offset >= totalBytes)) {
+      onProgress(index, totalChunks);
+    }
+    if (index % 64 === 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  return {
+    merkleRoot: tree.buildTree(),
+    totalChunks,
+    totalBytes,
+    chunkSizeBytes: safeChunkSize,
+  };
 }

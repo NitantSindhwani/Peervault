@@ -8,6 +8,7 @@ import { getHardwareCapabilities } from '@/lib/hardware/hardware-detector';
 
 export interface TelemetryData {
   transferSpeedMb: number;
+  speedBytesPerSec?: number;
   rttMs: number;
   bbrState: string;
   chunkIndex: number;
@@ -26,11 +27,20 @@ export interface TelemetryDashboardProps {
   liveData?: Partial<TelemetryData>;
 }
 
+interface PerformanceWithMemory extends Performance {
+  memory?: {
+    usedJSHeapSize?: number;
+  };
+}
+
 export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboardProps) {
   const hw = useMemo(() => getHardwareCapabilities(), []);
   const getRealMemoryMb = () => {
-    if (typeof window !== 'undefined' && (window.performance as any)?.memory?.usedJSHeapSize) {
-      return parseFloat((((window.performance as any).memory.usedJSHeapSize) / (1024 * 1024)).toFixed(1));
+    if (typeof window !== 'undefined') {
+      const perf = window.performance as PerformanceWithMemory;
+      if (perf?.memory?.usedJSHeapSize) {
+        return parseFloat((perf.memory.usedJSHeapSize / (1024 * 1024)).toFixed(1));
+      }
     }
     return 24.8;
   };
@@ -53,35 +63,41 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
   useEffect(() => {
     if (!mock) {
       if (liveData) {
-        setTelemetry((prev) => {
-          const rawBytesSec = (liveData as any).speedBytesPerSec;
-          const speedMb = typeof rawBytesSec === 'number'
-            ? parseFloat((rawBytesSec / (1024 * 1024)).toFixed(1))
-            : (typeof liveData.transferSpeedMb === 'number' ? liveData.transferSpeedMb : 0);
+        queueMicrotask(() => {
+          setTelemetry((prev) => {
+            const rawBytesSec = liveData.speedBytesPerSec;
+            const speedMb =
+              typeof rawBytesSec === 'number'
+                ? parseFloat((rawBytesSec / (1024 * 1024)).toFixed(1))
+                : typeof liveData.transferSpeedMb === 'number'
+                ? liveData.transferSpeedMb
+                : 0;
 
-          const chunkIdx = liveData.chunkIndex ?? prev.chunkIndex;
-          const totalChks = liveData.totalChunks ?? prev.totalChunks;
-          const verified = typeof liveData.merkleVerifiedCount === 'number'
-            ? liveData.merkleVerifiedCount
-            : (liveData.chunkIndex || prev.chunkIndex || 0);
-          const currentMemory = getRealMemoryMb();
+            const chunkIdx = liveData.chunkIndex ?? prev.chunkIndex;
+            const totalChks = liveData.totalChunks ?? prev.totalChunks;
+            const verified =
+              typeof liveData.merkleVerifiedCount === 'number'
+                ? liveData.merkleVerifiedCount
+                : liveData.chunkIndex || prev.chunkIndex || 0;
+            const currentMemory = getRealMemoryMb();
 
-          return {
-            ...prev,
-            ...liveData,
-            transferSpeedMb: speedMb,
-            chunkIndex: chunkIdx,
-            totalChunks: totalChks,
-            merkleVerifiedCount: verified,
-            memoryUsedMb: currentMemory,
-          };
+            return {
+              ...prev,
+              ...liveData,
+              transferSpeedMb: speedMb,
+              chunkIndex: chunkIdx,
+              totalChunks: totalChks,
+              merkleVerifiedCount: verified,
+              memoryUsedMb: currentMemory,
+            };
+          });
+
+          const rawBytesSec = liveData.speedBytesPerSec;
+          if (typeof rawBytesSec === 'number') {
+            const speedMb = parseFloat((rawBytesSec / (1024 * 1024)).toFixed(1));
+            setSpeedHistory((prev) => [...prev.slice(-20), speedMb]);
+          }
         });
-
-        const rawBytesSec = (liveData as any).speedBytesPerSec;
-        if (typeof rawBytesSec === 'number') {
-          const speedMb = parseFloat((rawBytesSec / (1024 * 1024)).toFixed(1));
-          setSpeedHistory((prev) => [...prev.slice(-20), speedMb]);
-        }
       }
       return;
     }

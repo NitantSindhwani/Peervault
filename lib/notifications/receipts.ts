@@ -35,3 +35,23 @@ export function getFileReceipts(): FileReceipt[] {
     return [];
   }
 }
+
+export function clearFileReceipts(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('peervault_receipts');
+  } catch {}
+}
+
+export function exportReceiptsAuditJson(receipts: FileReceipt[]): string {
+  return JSON.stringify(
+    {
+      schema: 'peervault-audit-ledger/v1',
+      exportedAt: new Date().toISOString(),
+      receiptCount: receipts.length,
+      receipts,
+    },
+    null,
+    2
+  );
+}

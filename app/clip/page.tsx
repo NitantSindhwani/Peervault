@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, Suspense } from 'react';
+import { useState, Suspense, type CSSProperties } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   Copy,
@@ -12,6 +12,10 @@ import {
   LinkSimple,
   ArrowsClockwise,
   WarningCircle,
+  Eye,
+  EyeSlash,
+  Trash,
+  DownloadSimple,
 } from '@phosphor-icons/react';
 import { QRCodeViewer } from '@/components/QRCodeViewer';
 import { useClipVault } from '@/lib/hooks/useClipVault';
@@ -22,6 +26,8 @@ function ClipVaultInner() {
   const queryPair = searchParams.get('pair') || undefined;
   const [copiedContent, setCopiedContent] = useState(false);
   const [copiedPairUrl, setCopiedPairUrl] = useState(false);
+  const [maskSecrets, setMaskSecrets] = useState(false);
+  const [formatHint, setFormatHint] = useState<string | null>(null);
 
   const {
     pairId,
@@ -40,6 +46,34 @@ function ClipVaultInner() {
     soundEngine.playHoverClick();
     setCopiedContent(true);
     setTimeout(() => setCopiedContent(false), 2000);
+  };
+
+  const handleFormatJson = () => {
+    if (!content.trim()) return;
+    try {
+      const parsed = JSON.parse(content);
+      const formatted = JSON.stringify(parsed, null, 2);
+      void sendContent(formatted);
+      soundEngine.playHoverClick();
+      setFormatHint('Formatted JSON');
+      setTimeout(() => setFormatHint(null), 1800);
+    } catch {
+      setFormatHint('Not valid JSON');
+      setTimeout(() => setFormatHint(null), 1800);
+    }
+  };
+
+  const handleDownloadTxt = () => {
+    if (!content) return;
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `peervault_clip_${pairId || 'buffer'}.txt`;
+    a.click();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch {}
+    }, 1000);
   };
 
   const currentPairUrl = typeof window !== 'undefined' && pairId
@@ -124,6 +158,45 @@ function ClipVaultInner() {
                 {status}
               </span>
               <button
+                id="clip-mask-btn"
+                type="button"
+                onClick={() => setMaskSecrets((v) => !v)}
+                className="px-2.5 py-1.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-[var(--border-strong)] text-[var(--text-primary)] text-[11px] flex items-center gap-1 cursor-pointer"
+                title={maskSecrets ? 'Reveal clipboard text' : 'Mask sensitive clipboard text'}
+              >
+                {maskSecrets ? <Eye className="w-3.5 h-3.5 text-[var(--accent)]" /> : <EyeSlash className="w-3.5 h-3.5" />}
+                <span>{maskSecrets ? 'Reveal' : 'Mask'}</span>
+              </button>
+              <button
+                id="clip-format-json-btn"
+                type="button"
+                onClick={handleFormatJson}
+                disabled={!content.trim()}
+                className="px-2.5 py-1.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-[var(--border-strong)] text-[var(--text-primary)] text-[11px] disabled:opacity-40 cursor-pointer"
+              >
+                {formatHint || 'Format JSON'}
+              </button>
+              <button
+                id="clip-download-btn"
+                type="button"
+                onClick={handleDownloadTxt}
+                disabled={!content}
+                className="px-2.5 py-1.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-[var(--border-strong)] text-[var(--text-primary)] text-[11px] disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+              >
+                <DownloadSimple className="w-3.5 h-3.5" />
+                <span>.txt</span>
+              </button>
+              <button
+                id="clip-clear-btn"
+                type="button"
+                onClick={() => void sendContent('')}
+                disabled={!content}
+                className="px-2.5 py-1.5 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-red-500/40 text-[var(--text-secondary)] hover:text-[var(--error)] text-[11px] disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+              >
+                <Trash className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+              <button
                 type="button"
                 onClick={handleCopyContent}
                 disabled={!content}
@@ -138,6 +211,8 @@ function ClipVaultInner() {
           <textarea
             value={content}
             aria-label="Encrypted P2P Clipboard Buffer"
+            data-masked={maskSecrets ? 'true' : 'false'}
+            style={maskSecrets ? ({ WebkitTextSecurity: 'disc' } as CSSProperties) : undefined}
             placeholder={
               status === 'synced'
                 ? 'Type or paste content here to sync live across devices...'

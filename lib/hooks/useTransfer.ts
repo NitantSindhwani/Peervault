@@ -23,7 +23,7 @@ import { WorkerPool } from '@/lib/worker/worker-pool';
 import { KeepAliveManager } from '@/lib/keep-alive/keep-alive';
 import { MerkleTree } from '@/lib/crypto/merkle';
 import { DiskWriter } from '@/lib/disk/disk-writer';
-import { formatETA } from '@/lib/utils/format';
+import { formatETA, sanitizeFilename } from '@/lib/utils/format';
 import { saveResumeSession, getResumeSession, removeResumeSession } from '@/lib/resume/ResumeStore';
 import { createInstantOfferHash, parseInstantOfferHash } from '@/lib/webrtc/url-signaling';
 
@@ -87,13 +87,10 @@ interface ReceiverProgress {
 }
 
 export function useTransfer({
-  role: _role,
   roomId: initialRoomId,
   file,
   passphrase,
-  useOpaque: _useOpaque = false,
   usePostQuantum = false,
-  enableStaging: _enableStaging = true,
   ttlHours = 24,
   maxDownloads = 1,
 }: UseTransferOptions) {
@@ -155,8 +152,8 @@ export function useTransfer({
   const keepAliveRef = useRef<KeepAliveManager | null>(null);
   const merkleTreeRef = useRef<MerkleTree | null>(null);
   const diskWriterRef = useRef<DiskWriter | null>(null);
-  const signalPollerRef = useRef<any>(null);
-  const stagingFallbackTimerRef = useRef<any>(null);
+  const signalPollerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stagingFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const receiverStartedRef = useRef<string | null>(null);
   const senderStartedRef = useRef<boolean>(false);
   const compressionEnabledRef = useRef<boolean>(true);
@@ -176,7 +173,7 @@ export function useTransfer({
   const lastSampleTimeRef = useRef<number>(0);
   const telemetryIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const connectionTypeRef = useRef<string>('direct_host');
-  const statsPollerRef = useRef<any>(null);
+  const statsPollerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const [logs, setLogs] = useState<{ id: string; timestamp: string; category: 'ICE' | 'SIGNAL' | 'CHANNEL' | 'ERROR' | 'DATA' | 'INFO'; message: string }[]>([]);
 
@@ -198,7 +195,10 @@ export function useTransfer({
     if (statsPollerRef.current) clearInterval(statsPollerRef.current);
     statsPollerRef.current = setInterval(async () => {
       if (pc.signalingState === 'closed') {
-        clearInterval(statsPollerRef.current);
+        if (statsPollerRef.current) {
+          clearInterval(statsPollerRef.current);
+          statsPollerRef.current = null;
+        }
         return;
       }
       try {
@@ -213,7 +213,7 @@ export function useTransfer({
           }
         });
         connectionTypeRef.current = isRelay ? 'relay' : 'direct_host';
-      } catch (err) {}
+      } catch {}
     }, 2000);
   }, []);
 
@@ -237,8 +237,8 @@ export function useTransfer({
   const wsSignalerRef = useRef<WebSocketSignaler | null>(null);
 
   // Universal Cross-Region Signaling Relay Helper (Local API + Global PubSub WebSocket)
-  const sendSignalMessage = useCallback((targetRoomId: string, payload: any) => {
-    addLog('SIGNAL', `Signaling action: ${payload.action || 'send'}`);
+  const sendSignalMessage = useCallback((targetRoomId: string, payload: Record<string, unknown>) => {
+    addLog('SIGNAL', `Signaling action: ${String(payload.action || 'send')}`);
     if (wsSignalerRef.current) {
       wsSignalerRef.current.send(payload);
     }
@@ -259,12 +259,15 @@ export function useTransfer({
     });
   }, [addLog]);
 
-  const wakeLockSentinelRef = useRef<any>(null);
+  const wakeLockSentinelRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const acquireWakeLock = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (mode: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    if (typeof navigator !== 'undefined' && nav.wakeLock) {
       try {
-        wakeLockSentinelRef.current = await (navigator as any).wakeLock.request('screen');
+        wakeLockSentinelRef.current = await nav.wakeLock.request('screen');
       } catch {}
     }
   }, []);
@@ -633,13 +636,15 @@ export function useTransfer({
       // Initialise the sender WebSocketSignaler NOW (before sendSignalMessage is
       // called) so the relay broadcast goes out and so the sender can receive the
       // receiver's SDP answer over WebSocket when HTTP-polling hits a cold instance.
-      const senderSignaler = new WebSocketSignaler(generatedRoomId, async (msg: any) => {
+      const senderSignaler = new WebSocketSignaler(generatedRoomId, async (msg) => {
         if (msg.action === 'submit_answer' && msg.answer) {
           const ansStr = typeof msg.answer === 'string' ? msg.answer : JSON.stringify(msg.answer);
           if (lastAppliedAnswerRef.current !== ansStr && !channels.pc.remoteDescription) {
             lastAppliedAnswerRef.current = ansStr;
             try {
-              const ansObj = typeof msg.answer === 'string' ? JSON.parse(msg.answer) : msg.answer;
+              const ansObj = (
+                typeof msg.answer === 'string' ? JSON.parse(msg.answer) : msg.answer
+              ) as RTCSessionDescriptionInit;
               await channels.pc.setRemoteDescription(new RTCSessionDescription(ansObj));
               addLog('SIGNAL', 'Received SDP Answer via WebSocket relay — connection live!');
               setState('negotiating');
@@ -648,12 +653,13 @@ export function useTransfer({
                 try { await channels.pc.addIceCandidate(new RTCIceCandidate(cand)); } catch {}
               }
               pendingReceiverCandidates.length = 0;
-            } catch (err: any) {
-              addLog('ERROR', `setRemoteDescription (ws relay): ${err.message}`);
+            } catch (err: unknown) {
+              const message = err instanceof Error ? err.message : String(err);
+              addLog('ERROR', `setRemoteDescription (ws relay): ${message}`);
             }
           }
         } else if (msg.action === 'submit_receiver_candidate' && msg.candidate) {
-          await processReceiverCandidate(msg.candidate);
+          await processReceiverCandidate(msg.candidate as RTCIceCandidateInit);
         }
       });
       senderSignaler.connect();
@@ -851,8 +857,9 @@ export function useTransfer({
                       try { await channels.pc.addIceCandidate(new RTCIceCandidate(cand)); } catch {}
                     }
                     pendingReceiverCandidates.length = 0;
-                  } catch (err: any) {
-                    addLog('ERROR', `setRemoteDescription KV fallback: ${err.message}`);
+                  } catch (err: unknown) {
+                    const message = err instanceof Error ? err.message : String(err);
+                    addLog('ERROR', `setRemoteDescription KV fallback: ${message}`);
                   }
                 }
               }
@@ -873,9 +880,10 @@ export function useTransfer({
       checkChannelsReady();
 
       // WebRTC P2P & Multi-Relay Signaling Active
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[Transfer] Sender error:', err);
-      setErrorMsg(err.message || 'Failed to start sender node');
+      const message = err instanceof Error ? err.message : 'Failed to start sender node';
+      setErrorMsg(message);
       setState('error');
     }
   }, [file, ttlHours, maxDownloads]);
@@ -1014,7 +1022,7 @@ export function useTransfer({
                   buffer = compressed;
                   isCompressed = 1;
                 }
-              } catch (err) {
+              } catch {
                 compressionEnabledRef.current = false;
               }
             }
@@ -1139,19 +1147,20 @@ export function useTransfer({
               if (backpressure.canSend(altChannel)) {
                 const item = preBufferQueue.shift()!;
                 try {
-                  altChannel.send(item.packet as any);
+                  altChannel.send(item.packet as ArrayBufferView<ArrayBuffer>);
                   backpressure.registerSentChunk(item.chunkIndex);
                   senderProgress.offset += item.payloadBytes;
                   senderProgress.chunkIndex++;
                   burstSent++;
                   consecutiveErrors = 0;
                   found = true;
-                } catch (sendErr: any) {
+                } catch (sendErr: unknown) {
                   preBufferQueue.unshift(item);
                   consecutiveErrors++;
                   scaler.reportLossOrTimeout();
                   if (consecutiveErrors % 25 === 1) {
-                    addLog('ERROR', `DataChannel send failed on chunk ${item.chunkIndex}: ${sendErr?.message || sendErr}`);
+                    const errText = sendErr instanceof Error ? sendErr.message : String(sendErr);
+                    addLog('ERROR', `DataChannel send failed on chunk ${item.chunkIndex}: ${errText}`);
                   }
                   await new Promise((r) => setTimeout(r, 4));
                 }
@@ -1164,18 +1173,19 @@ export function useTransfer({
 
           const item = preBufferQueue.shift()!;
           try {
-            targetChannel.send(item.packet as any);
+            targetChannel.send(item.packet as ArrayBufferView<ArrayBuffer>);
             backpressure.registerSentChunk(item.chunkIndex);
             senderProgress.offset += item.payloadBytes;
             senderProgress.chunkIndex++;
             burstSent++;
             consecutiveErrors = 0;
-          } catch (sendErr: any) {
+          } catch (sendErr: unknown) {
             preBufferQueue.unshift(item);
             consecutiveErrors++;
             scaler.reportLossOrTimeout();
             if (consecutiveErrors % 25 === 1) {
-              addLog('ERROR', `DataChannel send failed on chunk ${item.chunkIndex}: ${sendErr?.message || sendErr}`);
+              const errText = sendErr instanceof Error ? sendErr.message : String(sendErr);
+              addLog('ERROR', `DataChannel send failed on chunk ${item.chunkIndex}: ${errText}`);
             }
             console.warn('[Transfer] DataChannel send failed; retrying chunk', item.chunkIndex, sendErr);
             await new Promise((r) => setTimeout(r, 4));
@@ -1288,26 +1298,28 @@ export function useTransfer({
       soundEngine.playCompletionChime();
 
       // Dispatch real Webhook notification & save cryptographic audit receipt
+      const txName = sanitizeFilename(inputFile.name);
       const txMerkleValue = txMerkle || 'blake3_verified';
       void dispatchTransferNotification({
         type: 'sent',
-        fileName: inputFile.name,
+        fileName: txName,
         fileSize: totalSize,
         merkleRoot: txMerkleValue,
       });
       saveFileReceipt({
         id: `rcpt_send_${Date.now()}`,
-        fileName: inputFile.name,
+        fileName: txName,
         fileSize: totalSize,
         type: 'sent',
         merkleRoot: txMerkleValue,
         timestamp: Date.now(),
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[Transfer] Streaming error:', err);
       if (telemetryIntervalRef.current) clearInterval(telemetryIntervalRef.current);
       telemetryIntervalRef.current = null;
-      setErrorMsg(err.message || 'Stream transmission failed');
+      const message = err instanceof Error ? err.message : 'Stream transmission failed';
+      setErrorMsg(message);
       setState('error');
     }
   };
@@ -1549,7 +1561,7 @@ export function useTransfer({
 
       // 6. WebRTC path — only if we have a valid SDP offer
       if (offerPayload?.sdp) {
-        let currentPacketHandler: any = null;
+        let currentPacketHandler: ((event: MessageEvent) => void) | null = null;
         let activeReceiverControlChannel: RTCDataChannel | null = null;
 
         const attachChannelListener = (channel: RTCDataChannel) => {
@@ -1716,9 +1728,10 @@ export function useTransfer({
           }
         }, 250);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[Transfer] Receiver error:', err);
-      setErrorMsg(err.message || 'Failed to start receiver node');
+      const message = err instanceof Error ? err.message : 'Failed to start receiver node';
+      setErrorMsg(message);
       setState('error');
 
     }
@@ -2039,9 +2052,10 @@ export function useTransfer({
         if (isCompressed === 1) {
           try {
             payload = await decompressChunk(payload);
-          } catch (err: any) {
+          } catch (err: unknown) {
             addLog('ERROR', `Failed to decompress chunk ${chunkIndex}`);
-            throw new Error(`Decompression failed on chunk ${chunkIndex}: ${err.message}`);
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new Error(`Decompression failed on chunk ${chunkIndex}: ${msg}`);
           }
         }
 
@@ -2094,7 +2108,7 @@ export function useTransfer({
             });
           }
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         hasFatalError = true;
         transferCompleteReceived = false;
         if (finalizeIdleTimer) {
@@ -2103,7 +2117,7 @@ export function useTransfer({
         }
         if (claimedChunkIndex !== null) seenChunkSet.delete(claimedChunkIndex);
         console.error('[Transfer] Receiver chunk error:', err);
-        const rawMsg = err?.message || 'Corrupted packet or disk error';
+        const rawMsg = err instanceof Error ? err.message : 'Corrupted packet or disk error';
         setErrorMsg(rawMsg.startsWith('INCORRECT_PASSPHRASE:') ? rawMsg : `Transfer failed: ${rawMsg}`);
         setState('error');
       } finally {

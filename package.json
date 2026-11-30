@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "lint:fix": "eslint --fix",
+    "test:unit": "node --import ./test-suite/unit/register-loader.mjs --test test-suite/unit/*.test.ts",
     "test:e2e": "playwright test --config=test-suite/playwright.config.ts"
   },
   "dependencies": {

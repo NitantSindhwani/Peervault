@@ -52,3 +52,22 @@ export function formatDuration(ms: number): string {
   const remSec = seconds % 60;
   return `${mins}m ${remSec}s`;
 }
+
+/**
+ * Removes control characters, BiDi/RTL override spoofing characters (e.g. U+202E),
+ * and path traversal sequences while preserving readable Unicode filenames.
+ */
+export function sanitizeFilename(rawName: string | null | undefined, fallback = 'peervault_transfer'): string {
+  if (!rawName || typeof rawName !== 'string') return fallback;
+  const normalized = rawName
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/[/\\]/g, '_')
+    .trim();
+
+  const segmentsCleared = normalized.replace(/^\.+$/, '');
+  if (!segmentsCleared || segmentsCleared === '..' || segmentsCleared === '.') {
+    return fallback;
+  }
+  return segmentsCleared.slice(0, 240);
+}

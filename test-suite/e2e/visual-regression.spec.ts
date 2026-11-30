@@ -52,5 +52,14 @@ test.describe('Hardened PeerVault Visual Regression & UI Suite', () => {
       await expect(page.locator('h1')).toBeVisible();
       await page.screenshot({ path: `test-results/dashboard-page-${vp.width}x${vp.height}.png` });
     });
+
+    test(`Verify Page Check - ${vp.name}`, async ({ page }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto(`${BASE_URL}/verify`);
+      await page.waitForLoadState('networkidle');
+
+      await expect(page.locator('h1')).toBeVisible();
+      await page.screenshot({ path: `test-results/verify-page-${vp.width}x${vp.height}.png` });
+    });
   }
 });

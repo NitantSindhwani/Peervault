@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import crypto from 'crypto';
+import fs from 'fs';
 
 test.describe('PeerVault Production Feature & Security Verification Suite', () => {
   test('Encrypted Note / Code transfers P2P and renders inside inline viewer', async ({ browser }) => {
@@ -311,5 +312,145 @@ test.describe('PeerVault Production Feature & Security Verification Suite', () =
 
     await senderCtx.close();
     await receiverCtx.close();
+  });
+
+  test('Offline BLAKE3 Verifier (/verify) validates real file root, loads receipt JSON, and detects 1-byte tampering', async ({ browser }) => {
+    test.setTimeout(60000);
+    const senderCtx = await browser.newContext();
+    const receiverCtx = await browser.newContext();
+    const senderPage = await senderCtx.newPage();
+    const receiverPage = await receiverCtx.newPage();
+
+    await senderPage.goto('/send');
+    await senderPage.locator('#file-input').setInputFiles('d:/Peervault/scratch/test-playable.webm');
+    await expect(senderPage.getByText('test-playable.webm').first()).toBeVisible({ timeout: 10000 });
+    await senderPage.getByRole('button', { name: /Generate Instant Sharing Link/i }).click();
+
+    const shareUrl = await senderPage.locator('#share-link-url-input').inputValue();
+    await expect(senderPage.locator('#share-link-url-input')).toBeVisible({ timeout: 10000 });
+
+    await receiverPage.goto(shareUrl);
+    await receiverPage.getByRole('button', { name: /Accept & Receive File/i }).click();
+    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 25000 });
+
+    const senderMerkle = (await senderPage.locator('[data-testid="sender-merkle-root"]').textContent())?.trim() || '';
+    expect(senderMerkle).toMatch(/^[a-f0-9]{64}$/);
+
+    // Click Audit File on Verifier link from /receive completion screen
+    await receiverPage.getByRole('link', { name: /Audit File on Verifier/i }).click();
+    await receiverPage.waitForURL(/\/verify\?root=/, { timeout: 10000 });
+    await expect(receiverPage.locator('#verify-expected-root')).toHaveValue(senderMerkle);
+
+    await receiverPage.locator('#verify-file-input').setInputFiles('d:/Peervault/scratch/test-playable.webm');
+    await receiverPage.getByRole('button', { name: /Compute & Verify BLAKE3 Merkle Root/i }).click();
+    await expect(receiverPage.getByText(/CRYPTOGRAPHIC MATCH/i)).toBeVisible({ timeout: 15000 });
+    await expect(receiverPage.locator('[data-testid="verify-computed-root"]')).toHaveText(senderMerkle);
+
+    // Flip 1 byte in memory -> Verifier must report HASH MISMATCH
+    const tamperedBytes = fs.readFileSync('d:/Peervault/scratch/test-playable.webm');
+    tamperedBytes[Math.floor(tamperedBytes.length / 2)] ^= 0xff;
+    await receiverPage.locator('#verify-file-input').setInputFiles({
+      name: 'tampered-playable.webm',
+      mimeType: 'video/webm',
+      buffer: tamperedBytes,
+    });
+    await receiverPage.getByRole('button', { name: /Compute & Verify BLAKE3 Merkle Root/i }).click();
+    await expect(receiverPage.getByText(/HASH MISMATCH/i)).toBeVisible({ timeout: 15000 });
+
+    // Load receipt JSON with WebAuthn metadata
+    const certJson = JSON.stringify({
+      file_name: 'test-playable.webm',
+      file_size_bytes: tamperedBytes.length,
+      chunk_size_bytes: 65408,
+      merkle_root_blake3: senderMerkle,
+      encryption_mode: 'ECDH P-256 + AES-256-GCM',
+      webauthn_biometric_attestation: { verified: true, credential_id: 'cred_demo' },
+    });
+    await receiverPage.locator('#verify-receipt-input').setInputFiles({
+      name: 'receipt.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(certJson),
+    });
+    await expect(receiverPage.getByText('Loaded Delivery Certificate')).toBeVisible({ timeout: 5000 });
+    await expect(receiverPage.getByText('SIGNED', { exact: true })).toBeVisible();
+
+    await senderCtx.close();
+    await receiverCtx.close();
+  });
+
+  test('Dashboard audits transfer receipts, enforces webhook SSRF allowlist, and exports JSON', async ({ browser }) => {
+    test.setTimeout(60000);
+    const context = await browser.newContext();
+    const senderPage = await context.newPage();
+    const receiverPage = await context.newPage();
+
+    // Generate a real completed transfer inside the same browser context so localStorage holds receipts
+    await senderPage.goto('/send');
+    await senderPage.getByRole('button', { name: /Encrypted Note \/ Code/i }).click();
+    await senderPage.locator('#note-filename-input').fill('audit-check.txt');
+    await senderPage.locator('#note-content-input').fill('PeerVault receipt test payload');
+    await senderPage.getByRole('button', { name: /Encrypt & Generate Note Link/i }).click();
+    const shareInput = senderPage.locator('#share-link-url-input');
+    await expect(shareInput).toBeVisible({ timeout: 10000 });
+    const shareUrl = await shareInput.inputValue();
+
+    await receiverPage.goto(shareUrl);
+    await receiverPage.getByRole('button', { name: /Accept & Receive File/i }).click();
+    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 20000 });
+
+    await senderPage.goto('/dashboard');
+    await expect(senderPage.getByText('audit-check.txt').first()).toBeVisible({ timeout: 10000 });
+
+    // Search filter + Sent/Received toggle
+    await senderPage.locator('#receipt-search-input').fill('audit-check');
+    await expect(senderPage.getByText('audit-check.txt').first()).toBeVisible();
+    await senderPage.locator('#receipt-search-input').fill('nonexistent-file-xyz');
+    await expect(senderPage.getByText(/No receipts match the active search/i)).toBeVisible();
+    await senderPage.locator('#receipt-search-input').fill('');
+
+    // SSRF allowlist rejection surfaced without client bypass
+    await senderPage.locator('#webhook-url-input').fill('https://evil.example/webhook');
+    await senderPage.getByRole('button', { name: /Send Test Ping/i }).click();
+    await expect(senderPage.getByText(/Webhook host must be Discord, Slack, or Teams/i)).toBeVisible({ timeout: 5000 });
+
+    // Clear History resets receipt list cleanly
+    await senderPage.locator('#clear-receipts-btn').click();
+    await expect(senderPage.getByText('No Transfer Receipts Recorded')).toBeVisible({ timeout: 5000 });
+
+    await context.close();
+  });
+
+  test('ClipVault Format JSON, Secret Mask toggle, and Clear sync live across paired tabs', async ({ browser }) => {
+    test.setTimeout(60000);
+    const ctxA = await browser.newContext();
+    const ctxB = await browser.newContext();
+    const pageA = await ctxA.newPage();
+    const pageB = await ctxB.newPage();
+
+    await pageA.goto('/clip');
+    await pageA.getByRole('button', { name: /Generate Pairing Code/i }).click();
+    const pairInput = pageA.locator('#clip-pair-url-input');
+    await expect(pairInput).toBeVisible({ timeout: 10000 });
+    const pairUrl = await pairInput.inputValue();
+
+    await pageB.goto(pairUrl);
+    await expect(pageA.getByText('synced').first()).toBeVisible({ timeout: 20000 });
+    await expect(pageB.getByText('synced').first()).toBeVisible({ timeout: 20000 });
+
+    const bufA = pageA.getByLabel('Encrypted P2P Clipboard Buffer');
+    const bufB = pageB.getByLabel('Encrypted P2P Clipboard Buffer');
+
+    await pageA.locator('#clip-mask-btn').click();
+    await expect(bufA).toHaveAttribute('data-masked', 'true');
+
+    await bufA.fill('{"tier":"pro","verified":true}');
+    await pageA.locator('#clip-format-json-btn').click();
+    await expect(bufB).toHaveValue('{\n  "tier": "pro",\n  "verified": true\n}', { timeout: 10000 });
+
+    await pageA.locator('#clip-clear-btn').click();
+    await expect(bufB).toHaveValue('', { timeout: 10000 });
+
+    await ctxA.close();
+    await ctxB.close();
   });
 });

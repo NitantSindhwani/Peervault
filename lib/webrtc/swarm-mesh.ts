@@ -52,11 +52,11 @@ export class SwarmMeshSeeder {
   /**
    * Handle incoming chunk request or HAVE message from swarm peer
    */
-  private handlePeerMessage(peerId: string, data: any) {
+  private handlePeerMessage(peerId: string, data: string | ArrayBuffer | Blob) {
     try {
       if (typeof data === 'string') {
-        const parsed = JSON.parse(data);
-        if (parsed.type === 'HAVE_CHUNK') {
+        const parsed = JSON.parse(data) as { type?: string; chunkIndex?: number };
+        if (parsed.type === 'HAVE_CHUNK' && typeof parsed.chunkIndex === 'number') {
           const peer = this.peersMap.get(peerId);
           if (peer) peer.bitfield.add(parsed.chunkIndex);
         }

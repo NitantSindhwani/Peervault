@@ -15,6 +15,8 @@ import {
   MusicNotes,
   ArrowsClockwise,
   StopCircle,
+  Copy,
+  Check,
 } from '@phosphor-icons/react';
 import { TelemetryDashboard } from '@/components/TelemetryDashboard';
 import { useTransfer } from '@/lib/hooks/useTransfer';
@@ -22,6 +24,7 @@ import { createDeliveryAttestation, WebAuthnAttestationResult } from '@/lib/auth
 import { parseInstantOfferHash, InstantOfferPayload } from '@/lib/webrtc/url-signaling';
 import { WebSocketSignaler } from '@/lib/webrtc/websocket-signaling';
 import { MediaPlayer } from '@/components/MediaPlayer';
+import { ArchiveExplorer } from '@/components/ArchiveExplorer';
 import { QRScannerModal } from '@/components/QRScannerModal';
 import { formatBytes } from '@/lib/utils/format';
 
@@ -36,6 +39,8 @@ export default function ReceivePage() {
   const [isLoadingOffer, setIsLoadingOffer] = useState(true);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [acceptError, setAcceptError] = useState<string | null>(null);
+  const [textPreview, setTextPreview] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState(false);
 
   const {
     state,
@@ -47,8 +52,10 @@ export default function ReceivePage() {
     receivedSavedToDisk,
     securityCode,
     encryptionMode,
+    merkleVerified,
     startReceiver,
     abortTransfer,
+    resetTransfer,
   } = useTransfer({
     role: 'receiver',
     roomId,
@@ -92,9 +99,9 @@ export default function ReceivePage() {
         setIsLoadingOffer(false);
       };
 
-      signalerRef = new WebSocketSignaler(cleanRoomId, (msg: any) => {
+      signalerRef = new WebSocketSignaler(cleanRoomId, (msg: Record<string, unknown>) => {
         if (msg?.action === 'submit_offer' && msg?.offer) {
-          handleOfferFound(msg.offer);
+          handleOfferFound(msg.offer as InstantOfferPayload);
         }
       });
       signalerRef.connect();
@@ -135,7 +142,11 @@ export default function ReceivePage() {
     const isMobile = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
     if (isMobile) return undefined;
 
-    const picker = typeof window !== 'undefined' ? (window as any).showSaveFilePicker : undefined;
+    type SavePickerFn = (opts: {
+      suggestedName: string;
+      types: Array<{ description: string; accept: Record<string, string[]> }>;
+    }) => Promise<unknown>;
+    const picker = typeof window !== 'undefined' ? (window as unknown as { showSaveFilePicker?: SavePickerFn }).showSaveFilePicker : undefined;
     if (typeof picker !== 'function') return undefined;
 
     try {
@@ -161,8 +172,8 @@ export default function ReceivePage() {
       setIsUnlocked(true);
       setHasAccepted(true);
       await startReceiver(roomId, fileHandle, offerPayload);
-    } catch (err: any) {
-      setAcceptError(err?.message || 'Could not start receiver');
+    } catch (err: unknown) {
+      setAcceptError(err instanceof Error ? err.message : 'Could not start receiver');
     }
   };
 
@@ -234,11 +245,39 @@ export default function ReceivePage() {
   const isVideo = /\.(mp4|webm|mov|mkv|m4v|ogv|3gp|avi)$/i.test(fileName) || effectiveMime.startsWith('video/');
   const isAudio = /\.(mp3|wav|ogg|m4a|flac|opus)$/i.test(fileName) || effectiveMime.startsWith('audio/');
   const isImage = /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(fileName) || effectiveMime.startsWith('image/');
-  const isText = /\.(txt|json|js|ts|html|css|py|md|c|cpp)$/i.test(fileName);
-  const isMedia = isVideo || isAudio || isImage || isText;
+  const isPdf = /\.pdf$/i.test(fileName) || effectiveMime === 'application/pdf';
+  const isZip = /\.zip$/i.test(fileName) || effectiveMime.includes('zip');
+  const isText =
+    /\.(txt|json|js|ts|tsx|jsx|html|css|py|md|c|cpp|yml|yaml|csv|log|sh|sql|env)$/i.test(fileName) ||
+    effectiveMime.startsWith('text/') ||
+    effectiveMime === 'application/json';
+  const isMedia = isVideo || isAudio || isImage || isText || isPdf;
 
   const isCompleted = state === 'complete';
+
+  useEffect(() => {
+    if (!isCompleted || !isText || !receivedBlobUrl || fileSizeBytes > 5 * 1024 * 1024) {
+      queueMicrotask(() => setTextPreview(null));
+      return;
+    }
+    let active = true;
+    fetch(receivedBlobUrl)
+      .then((res) => res.text())
+      .then((txt) => {
+        if (active) setTextPreview(txt);
+      })
+      .catch(() => {
+        if (active) setTextPreview(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isCompleted, isText, receivedBlobUrl, fileSizeBytes]);
   const isError = state === 'error' || state === 'aborted';
+  const isWrongPassphrase = Boolean(errorMsg?.startsWith('INCORRECT_PASSPHRASE:'));
+  const displayErrorMsg = isWrongPassphrase
+    ? errorMsg?.replace('INCORRECT_PASSPHRASE:', '').trim()
+    : errorMsg;
   const offerEncryptionLabel = offerPayload?.passphraseRequired
     ? 'PBKDF2-SHA256 + AES-256-GCM'
     : offerPayload?.kyberPubKeyHex
@@ -273,19 +312,32 @@ export default function ReceivePage() {
           </div>
           <div className="space-y-2">
             <h2 className="text-xl font-bold text-[var(--text-primary)] font-display">
-              {state === 'aborted' ? 'Transfer Aborted' : 'Room Expired or Unavailable'}
+              {state === 'aborted'
+                ? 'Transfer Aborted'
+                : isWrongPassphrase
+                ? 'Incorrect Decryption Password'
+                : 'Room Expired or Unavailable'}
             </h2>
             <p className="text-xs text-[var(--error)] leading-relaxed">
-              {errorMsg || 'This transfer room has reached its download limit or expired.'}
+              {displayErrorMsg || 'This transfer room has reached its download limit or expired.'}
             </p>
-            {state === 'aborted' && (
+            {(state === 'aborted' || isWrongPassphrase) && (
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  if (isWrongPassphrase) {
+                    resetTransfer();
+                    setPassphrase('');
+                    setHasAccepted(false);
+                    setIsUnlocked(false);
+                  } else {
+                    window.location.reload();
+                  }
+                }}
                 className="mt-3 px-4 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer inline-flex items-center gap-1.5"
               >
                 <ArrowsClockwise className="w-3.5 h-3.5" />
-                <span>Reconnect Room</span>
+                <span>{isWrongPassphrase ? 'Re-enter Password' : 'Reconnect Room'}</span>
               </button>
             )}
           </div>
@@ -524,7 +576,45 @@ export default function ReceivePage() {
                     />
                   </div>
                 )}
+
+                {isText && textPreview !== null && (
+                  <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-inset)] overflow-hidden">
+                    <div className="px-4 py-2 bg-[var(--bg-surface)] border-b border-[var(--border-color)] flex items-center justify-between text-xs font-mono">
+                      <span className="text-[var(--text-secondary)]">
+                        {textPreview.split('\n').length} lines · {textPreview.length} chars
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(textPreview);
+                          setCopiedText(true);
+                          setTimeout(() => setCopiedText(false), 2000);
+                        }}
+                        className="px-2.5 py-1 rounded bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-[var(--accent)] text-[var(--text-primary)] flex items-center gap-1 cursor-pointer text-[11px]"
+                      >
+                        {copiedText ? <Check className="w-3 h-3 text-[var(--success)]" weight="bold" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedText ? 'Copied' : 'Copy Text'}</span>
+                      </button>
+                    </div>
+                    <pre className="p-4 font-mono text-xs text-[var(--text-primary)] overflow-auto max-h-[380px] whitespace-pre-wrap break-words leading-relaxed">
+                      {textPreview}
+                    </pre>
+                  </div>
+                )}
+
+                {isPdf && fileSizeBytes <= 50 * 1024 * 1024 && (
+                  <iframe
+                    src={receivedBlobUrl}
+                    title={fileName}
+                    className="w-full h-[460px] rounded-lg border border-[var(--border-color)] bg-white"
+                  />
+                )}
               </div>
+            )}
+
+            {/* Received Archive Inspector (Batch / Folder ZIP Streams) */}
+            {isZip && receivedBlobUrl && (
+              <ArchiveExplorer blobUrl={receivedBlobUrl} fileName={fileName} fileSize={fileSizeBytes} />
             )}
 
             {/* BLAKE3 Checksum & WebAuthn Proof */}
@@ -537,7 +627,13 @@ export default function ReceivePage() {
                       SAS {securityCode}
                     </span>
                   )}
-                  <span className="text-[var(--success)] font-semibold">VERIFIED</span>
+                  <span
+                    className={`font-semibold ${
+                      merkleVerified === 'mismatch' ? 'text-[var(--error)]' : 'text-[var(--success)]'
+                    }`}
+                  >
+                    {merkleVerified === 'mismatch' ? 'ROOT MISMATCH' : 'VERIFIED'}
+                  </span>
                 </div>
               </div>
               <code className="text-[var(--text-primary)] text-[11px] break-all block p-2.5 rounded bg-[var(--bg-surface)] border border-[var(--border-color)]">

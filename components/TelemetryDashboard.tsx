@@ -18,6 +18,7 @@ export interface TelemetryData {
   memoryUsedMb: number;
   totalBytes?: number;
   chunkSizeBytes?: number;
+  merkleRoot?: string | null;
 }
 
 export interface TelemetryDashboardProps {
@@ -215,6 +216,15 @@ export function TelemetryDashboard({ mock = true, liveData }: TelemetryDashboard
           </span>
           <span>Chunk: {Math.round((telemetry.chunkSizeBytes ?? 65408) / 1024)} KB</span>
         </div>
+
+        {liveData?.merkleRoot && (
+          <div className="pt-2 border-t border-[var(--border-color)] flex items-center justify-between gap-3 text-[11px]">
+            <span className="text-[var(--text-muted)] shrink-0">BLAKE3 Root</span>
+            <code data-testid="sender-merkle-root" className="text-[var(--success)] truncate">
+              {liveData.merkleRoot}
+            </code>
+          </div>
+        )}
       </div>
 
     </div>

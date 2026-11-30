@@ -29,7 +29,7 @@ export default function PrivacyPolicyPage() {
       </div>
 
       {/* Policy Core Principles Card */}
-      <div className="bg-[var(--bg-surface)] border border-[var(--success)]/40 rounded-2xl p-6 space-y-4 shadow-xl">
+      <div className="bg-[var(--bg-surface)] border border-[var(--success)]/40 rounded-lg p-6 space-y-4">
         <div className="flex items-center gap-2 text-[var(--success)] font-bold text-sm font-display">
           <CheckCircle className="w-5 h-5" weight="fill" />
           <span>Core Privacy Guarantee: We Cannot Read, Store, or Intercept Your Files</span>

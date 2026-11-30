@@ -13,8 +13,10 @@ const securityHeaders = [
     value: [
       "default-src 'self'",
       "script-src 'self' 'unsafe-eval' 'unsafe-inline'",
-      "connect-src 'self' http: https: ws: wss: stun: turn:",
+      "connect-src 'self' blob: http: https: ws: wss: stun: turn:",
       "worker-src 'self' blob:",
+      "frame-src 'self' blob:",
+      "child-src 'self' blob:",
       "img-src 'self' data: blob:",
       "media-src 'self' blob:",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",

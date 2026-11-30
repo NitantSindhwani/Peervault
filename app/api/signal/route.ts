@@ -6,9 +6,9 @@ export const dynamic = 'force-dynamic';
 const MAX_SIGNAL_BODY_BYTES = 512 * 1024;
 const MAX_CANDIDATES_PER_SIDE = 64;
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const MAX_REQUESTS_PER_WINDOW = 180;
+const MAX_ROOM_REQUESTS_PER_WINDOW = 240;
+const MAX_OFFER_CREATES_PER_WINDOW = 120;
 
-// Signal state TTL: 2 hours in seconds (Cloudflare KV), in ms for in-memory fallback
 const TTL_SECONDS = 7200;
 const TTL_MS = TTL_SECONDS * 1000;
 
@@ -20,6 +20,7 @@ interface IceCandidateRecord {
 }
 
 interface SignalState {
+  authHash?: string;
   offer?: Record<string, unknown>;
   answer?: Record<string, unknown> | string;
   senderCandidates: IceCandidateRecord[];
@@ -34,23 +35,25 @@ const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 function getClientKey(request: NextRequest): string {
   const cfIp = request.headers.get('cf-connecting-ip');
   if (cfIp) return cfIp;
+  const realIp = request.headers.get('x-real-ip');
+  if (realIp) return realIp.trim();
   const xff = request.headers.get('x-forwarded-for');
   if (xff) return xff.split(',')[0].trim();
   return 'local-client';
 }
 
-function checkRateLimit(clientKey: string): { allowed: boolean; retryAfterSec: number } {
+function checkRateLimit(bucketKey: string, maxRequests = MAX_ROOM_REQUESTS_PER_WINDOW): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
-  const bucket = rateLimitBuckets.get(clientKey);
+  const bucket = rateLimitBuckets.get(bucketKey);
   if (!bucket || now >= bucket.resetAt) {
     if (rateLimitBuckets.size > 5000) {
       rateLimitBuckets.clear();
     }
-    rateLimitBuckets.set(clientKey, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    rateLimitBuckets.set(bucketKey, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
     return { allowed: true, retryAfterSec: 0 };
   }
   bucket.count += 1;
-  if (bucket.count > MAX_REQUESTS_PER_WINDOW) {
+  if (bucket.count > maxRequests) {
     const retryAfterSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
     return { allowed: false, retryAfterSec };
   }
@@ -62,6 +65,36 @@ function sanitizeRoomId(roomId: string | null): string | null {
   const clean = roomId.replace(/[^a-zA-Z0-9_-]/g, '');
   if (clean.length < 3 || clean.length > 64) return null;
   return clean;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function isAuthorizedForRoom(request: NextRequest, state: SignalState): Promise<boolean> {
+  if (!state.authHash) return true;
+  const token = request.headers.get('x-room-token');
+  if (!token) return false;
+  try {
+    const candidateHash = await sha256Hex(token);
+    return candidateHash === state.authHash;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizePublicSignalView(state: SignalState) {
+  return {
+    offer: state.offer,
+    answer: state.answer,
+    senderCandidates: state.senderCandidates,
+    receiverCandidates: state.receiverCandidates,
+    updatedAt: state.updatedAt,
+  };
 }
 
 function localGet(roomId: string): SignalState {
@@ -134,7 +167,14 @@ function signalResponse(body: unknown, init?: ResponseInit) {
 }
 
 export async function GET(request: NextRequest) {
-  const rl = checkRateLimit(getClientKey(request));
+  const clientKey = getClientKey(request);
+  const { searchParams } = new URL(request.url);
+  const cleanId = sanitizeRoomId(searchParams.get('roomId'));
+
+  const rl = checkRateLimit(
+    `room:${clientKey}:${cleanId ?? 'invalid'}`,
+    cleanId ? MAX_ROOM_REQUESTS_PER_WINDOW : 60
+  );
   if (!rl.allowed) {
     return signalResponse(
       { error: 'Rate limit exceeded' },
@@ -142,24 +182,19 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const { searchParams } = new URL(request.url);
-  const cleanId = sanitizeRoomId(searchParams.get('roomId'));
   if (!cleanId) return signalResponse({ error: 'Missing or invalid roomId' }, { status: 400 });
 
   const state = await readState(cleanId);
-  return signalResponse(state);
+  if (!(await isAuthorizedForRoom(request, state))) {
+    return signalResponse({ error: 'Room capability token required or invalid' }, { status: 403 });
+  }
+
+  return signalResponse(sanitizePublicSignalView(state));
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const rl = checkRateLimit(getClientKey(request));
-    if (!rl.allowed) {
-      return signalResponse(
-        { error: 'Rate limit exceeded' },
-        { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } }
-      );
-    }
-
+    const clientKey = getClientKey(request);
     const contentLength = Number(request.headers.get('content-length') || '0');
     if (contentLength > MAX_SIGNAL_BODY_BYTES) {
       return signalResponse({ error: 'Signal payload is too large' }, { status: 413 });
@@ -168,21 +203,52 @@ export async function POST(request: NextRequest) {
     const body = (await request.json()) as {
       roomId?: string;
       action?: string;
+      authHash?: string;
       offer?: Record<string, unknown>;
       answer?: Record<string, unknown> | string;
       candidate?: IceCandidateRecord;
     };
 
     const cleanId = sanitizeRoomId(body.roomId ?? null);
+    const rl = checkRateLimit(
+      `room:${clientKey}:${cleanId ?? 'invalid'}`,
+      cleanId ? MAX_ROOM_REQUESTS_PER_WINDOW : 60
+    );
+    if (!rl.allowed) {
+      return signalResponse(
+        { error: 'Rate limit exceeded' },
+        { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } }
+      );
+    }
+
     if (!cleanId) return signalResponse({ error: 'Missing or invalid roomId' }, { status: 400 });
 
-    const { action, offer, answer, candidate } = body;
+    const { action, offer, answer, candidate, authHash } = body;
     const state = await readState(cleanId);
 
     if (action === 'submit_offer' && offer && typeof offer === 'object') {
+      if (!state.offer) {
+        const createRl = checkRateLimit(`create:${clientKey}`, MAX_OFFER_CREATES_PER_WINDOW);
+        if (!createRl.allowed) {
+          return signalResponse(
+            { error: 'Room creation rate limit exceeded' },
+            { status: 429, headers: { 'Retry-After': String(createRl.retryAfterSec) } }
+          );
+        }
+      }
+      if (state.authHash && !(await isAuthorizedForRoom(request, state))) {
+        return signalResponse({ error: 'Room already claimed by another sender token' }, { status: 403 });
+      }
+      if (!state.authHash && typeof authHash === 'string' && /^[a-f0-9]{64}$/i.test(authHash)) {
+        state.authHash = authHash.toLowerCase();
+      }
       state.offer = offer;
       await writeState(cleanId, state);
       return signalResponse({ success: true, message: 'Offer registered' });
+    }
+
+    if (!(await isAuthorizedForRoom(request, state))) {
+      return signalResponse({ error: 'Room capability token required or invalid' }, { status: 403 });
     }
 
     if (action === 'submit_answer' && answer) {

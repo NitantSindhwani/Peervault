@@ -80,14 +80,25 @@ export function filterSelectedFiles(tree: FileTreeNode[], allFiles: File[]): Fil
  * Asynchronously recursively extracts all files from HTML5 Drag & Drop event DataTransfer items.
  * Handles single files, multiple files, and nested directories via webkitGetAsEntry.
  */
+interface DroppedFsEntry {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file: (success: (f: File) => void, error?: () => void) => void;
+  createReader: () => {
+    readEntries: (success: (entries: DroppedFsEntry[]) => void, error?: () => void) => void;
+  };
+}
+
 export async function getAllDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
   const files: File[] = [];
   const items = Array.from(dataTransfer.items || []);
-  const entries: any[] = [];
+  const entries: DroppedFsEntry[] = [];
 
   for (const item of items) {
     if (item.kind === 'file') {
-      const entry = item.webkitGetAsEntry?.() || (item as any).getAsEntry?.();
+      const legacyItem = item as DataTransferItem & { getAsEntry?: () => DroppedFsEntry | null };
+      const entry = (item.webkitGetAsEntry?.() as DroppedFsEntry | null) || legacyItem.getAsEntry?.() || null;
       if (entry) {
         entries.push(entry);
       } else {
@@ -98,7 +109,7 @@ export async function getAllDroppedFiles(dataTransfer: DataTransfer): Promise<Fi
   }
 
   if (entries.length > 0) {
-    const readEntry = async (entry: any, path = ''): Promise<void> => {
+    const readEntry = async (entry: DroppedFsEntry, path = ''): Promise<void> => {
       if (entry.isFile) {
         await new Promise<void>((resolve) => {
           entry.file(
@@ -121,10 +132,10 @@ export async function getAllDroppedFiles(dataTransfer: DataTransfer): Promise<Fi
         });
       } else if (entry.isDirectory) {
         const dirReader = entry.createReader();
-        const readAllEntries = async (): Promise<any[]> => {
-          const result: any[] = [];
+        const readAllEntries = async (): Promise<DroppedFsEntry[]> => {
+          const result: DroppedFsEntry[] = [];
           while (true) {
-            const batch: any[] = await new Promise((resolve) =>
+            const batch: DroppedFsEntry[] = await new Promise((resolve) =>
               dirReader.readEntries(resolve, () => resolve([]))
             );
             if (!batch || batch.length === 0) break;

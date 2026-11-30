@@ -11,6 +11,7 @@ import {
   MusicNotes,
   DownloadSimple,
   WarningCircle,
+  Camera,
 } from '@phosphor-icons/react';
 import { formatBytes } from '@/lib/utils/format';
 
@@ -31,7 +32,9 @@ export function MediaPlayer({
   type = 'video',
   isLivePreview = false,
 }: MediaPlayerProps) {
-  const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const getMediaEl = (): HTMLMediaElement | null => (type === 'video' ? videoElRef.current : audioElRef.current);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -49,14 +52,16 @@ export function MediaPlayer({
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    const media = mediaRef.current;
+    const media = type === 'video' ? videoElRef.current : audioElRef.current;
     if (!media) return;
 
-    setMediaError(null);
-    setCurrentTime(0);
-    setDuration(0);
-    setIsPlaying(false);
-    setResolution(null);
+    queueMicrotask(() => {
+      setMediaError(null);
+      setCurrentTime(0);
+      setDuration(0);
+      setIsPlaying(false);
+      setResolution(null);
+    });
 
     const onTimeUpdate = () => setCurrentTime(media.currentTime);
     const onDuration = () => {
@@ -118,30 +123,48 @@ export function MediaPlayer({
       media.removeEventListener('error', onError);
       document.removeEventListener('fullscreenchange', onFsChange);
     };
-  }, [src]);
+  }, [src, type]);
 
   const togglePlay = useCallback(async () => {
-    const media = mediaRef.current;
+    const media = type === 'video' ? videoElRef.current : audioElRef.current;
     if (!media || mediaError) return;
     if (!media.paused) {
       media.pause();
     } else {
       try {
         await media.play();
-      } catch (err: any) {
-        if (err?.name === 'NotSupportedError') {
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === 'NotSupportedError') {
           setMediaError('This video codec is not supported by inline browser playback. Save the file to play locally.');
         }
       }
     }
-  }, [mediaError]);
+  }, [mediaError, type]);
 
   const toggleMute = useCallback(() => {
-    if (!mediaRef.current) return;
+    const media = type === 'video' ? videoElRef.current : audioElRef.current;
+    if (!media) return;
     const nextMuted = !isMuted;
-    mediaRef.current.muted = nextMuted;
+    media.muted = nextMuted;
     setIsMuted(nextMuted);
-  }, [isMuted]);
+  }, [isMuted, type]);
+
+  const captureVideoFrame = useCallback(() => {
+    const video = videoElRef.current;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    const baseName = fileName.replace(/\.[^/.]+$/, '');
+    a.download = `${baseName}_frame.png`;
+    a.click();
+  }, [fileName]);
 
   const toggleFullscreen = useCallback(() => {
     if (!containerRef.current) return;
@@ -169,14 +192,20 @@ export function MediaPlayer({
       } else if (e.code === 'KeyM') {
         e.preventDefault();
         toggleMute();
-      } else if (e.code === 'ArrowRight' && mediaRef.current && isFinite(mediaRef.current.duration)) {
-        try {
-          mediaRef.current.currentTime = Math.min(mediaRef.current.duration, mediaRef.current.currentTime + 5);
-        } catch {}
-      } else if (e.code === 'ArrowLeft' && mediaRef.current) {
-        try {
-          mediaRef.current.currentTime = Math.max(0, mediaRef.current.currentTime - 5);
-        } catch {}
+      } else if (e.code === 'ArrowRight') {
+        const media = type === 'video' ? videoElRef.current : audioElRef.current;
+        if (media && isFinite(media.duration)) {
+          try {
+            media.currentTime = Math.min(media.duration, media.currentTime + 5);
+          } catch {}
+        }
+      } else if (e.code === 'ArrowLeft') {
+        const media = type === 'video' ? videoElRef.current : audioElRef.current;
+        if (media) {
+          try {
+            media.currentTime = Math.max(0, media.currentTime - 5);
+          } catch {}
+        }
       }
     };
 
@@ -185,19 +214,21 @@ export function MediaPlayer({
   }, [type, togglePlay, toggleFullscreen, toggleMute]);
 
   const handleVolumeChange = (newVolume: number) => {
-    if (!mediaRef.current) return;
+    const media = getMediaEl();
+    if (!media) return;
     setVolume(newVolume);
-    mediaRef.current.volume = newVolume;
-    mediaRef.current.muted = newVolume === 0;
+    media.volume = newVolume;
+    media.muted = newVolume === 0;
     setIsMuted(newVolume === 0);
   };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const time = parseFloat(e.target.value);
     setCurrentTime(time);
-    if (mediaRef.current) {
+    const media = getMediaEl();
+    if (media) {
       try {
-        mediaRef.current.currentTime = time;
+        media.currentTime = time;
       } catch {
         // Seek target not buffered yet
       }
@@ -206,7 +237,8 @@ export function MediaPlayer({
 
   const handleSpeedChange = (speed: number) => {
     setPlaybackSpeed(speed);
-    if (mediaRef.current) mediaRef.current.playbackRate = speed;
+    const media = getMediaEl();
+    if (media) media.playbackRate = speed;
   };
 
   const formatTime = (seconds: number) => {
@@ -281,8 +313,7 @@ export function MediaPlayer({
           </div>
         ) : type === 'video' ? (
           <video
-            // @ts-ignore
-            ref={mediaRef}
+            ref={videoElRef}
             src={src}
             playsInline
             preload="auto"
@@ -295,8 +326,7 @@ export function MediaPlayer({
               <MusicNotes className="w-7 h-7" weight="bold" />
             </div>
             <audio
-              // @ts-ignore
-              ref={mediaRef}
+              ref={audioElRef}
               src={src}
               preload="auto"
             />
@@ -422,6 +452,18 @@ export function MediaPlayer({
                   </button>
                 ))}
               </div>
+
+              {type === 'video' && resolution && (
+                <button
+                  type="button"
+                  onClick={captureVideoFrame}
+                  aria-label="Capture video frame as PNG"
+                  className="p-1.5 rounded-md bg-[var(--bg-inset)] text-[var(--text-secondary)] border border-[var(--border-color)] hover:text-[var(--accent)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                  title="Capture Video Frame (PNG)"
+                >
+                  <Camera className="w-4 h-4" />
+                </button>
+              )}
 
               {type === 'video' && (
                 <button

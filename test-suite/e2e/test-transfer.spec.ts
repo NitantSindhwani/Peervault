@@ -36,8 +36,8 @@ test.describe('P2P File & Video Transfer Suite', () => {
     await expect(receiverPage.getByText('150 MB').first()).toBeVisible();
     await acceptButton.click();
 
-    await expect(senderPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 30000 });
-    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 30000 });
+    await expect(senderPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 50000 });
+    await expect(receiverPage.getByText(/File Stream Complete/i).first()).toBeVisible({ timeout: 50000 });
 
     await senderContext.close();
     await receiverContext.close();

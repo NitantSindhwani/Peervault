@@ -41,10 +41,20 @@ export class MerkleTree {
   }
 
   /**
-   * Add a leaf hash to the stream
+   * Add a leaf hash sequentially
    */
   public addLeaf(leafHash: Uint8Array): void {
     this.leaves.push(leafHash);
+    this.root = null;
+  }
+
+  /**
+   * Set a leaf hash at its exact chunk index (essential for unordered multi-channel DataChannels)
+   */
+  public setLeaf(index: number, leafHash: Uint8Array): void {
+    if (index < 0) return;
+    this.leaves[index] = leafHash;
+    this.root = null;
   }
 
   /**
@@ -56,7 +66,10 @@ export class MerkleTree {
       return MerkleTree.toHex(this.root);
     }
 
-    this.layers = [this.leaves];
+    const zeroLeaf = new Uint8Array(32);
+    const normalizedLeaves = Array.from({ length: this.leaves.length }, (_, i) => this.leaves[i] || zeroLeaf);
+    this.leaves = normalizedLeaves;
+    this.layers = [normalizedLeaves];
 
     while (this.layers[this.layers.length - 1].length > 1) {
       const currentLayer = this.layers[this.layers.length - 1];

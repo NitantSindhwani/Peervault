@@ -14,6 +14,7 @@ export interface InstantOfferPayload {
   mimeType?: string;
   pubKeyHex: string;
   kyberPubKeyHex?: string;
+  roomToken?: string;
   sdp: string;
   passphraseRequired?: boolean;
   ttlHours?: number;

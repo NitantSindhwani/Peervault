@@ -54,7 +54,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
+    queueMicrotask(() => setMounted(true));
   }, []);
 
   // Lock body scroll when modal is open
@@ -70,7 +70,9 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
   }, [isOpen]);
 
   // Detect native BarcodeDetector API support
-  const barcodeDetectorRef = useRef<any>(null);
+  const barcodeDetectorRef = useRef<{
+    detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
+  } | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
@@ -89,15 +91,17 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
     if (!streamRef.current) return;
 
     const track = streamRef.current.getVideoTracks()[0];
-    if (track && 'applyConstraints' in track) {
+    if (track && 'getCapabilities' in track && 'applyConstraints' in track) {
       try {
-        const capabilities = (track as any).getCapabilities?.() || {};
+        const capabilities = track.getCapabilities() as MediaTrackCapabilities & {
+          zoom?: { min?: number; max?: number };
+        };
         if (capabilities.zoom) {
           const min = capabilities.zoom.min || 1;
           const max = capabilities.zoom.max || 5;
           const target = Math.min(max, Math.max(min, level));
-          await (track as any).applyConstraints({
-            advanced: [{ zoom: target }],
+          await track.applyConstraints({
+            advanced: [{ zoom: target } as MediaTrackConstraintSet],
           });
         }
       } catch (e) {
@@ -119,60 +123,83 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
     setTorchOn(false);
   }, []);
 
-  // Handle ESC key to dismiss modal
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        stopCamera();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, stopCamera, onClose]);
-
   const handleDecodedCode = useCallback(
     (codeText: string) => {
-      stopCamera();
-      soundEngine.playCompletionChime();
-      if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-        try {
-          navigator.vibrate([35, 50, 35]);
-        } catch {}
-      }
-      setScannedResult(codeText);
-
-      if (onScanSuccess) {
-        onScanSuccess(codeText);
+      const cleanText = codeText.trim();
+      if (!cleanText) {
+        setManualError('Please enter a valid PeerVault room code or URL.');
+        return;
       }
 
-      // Parse and navigate to PeerVault room or URL
-      try {
-        const cleanText = codeText.trim();
-        if (cleanText.includes('/receive/') || cleanText.includes('#offer=')) {
-          const urlObj = new URL(cleanText, window.location.origin);
-          const destination = urlObj.pathname + urlObj.hash;
-          setTimeout(() => {
-            onClose();
-            router.push(destination);
-          }, 400);
-        } else if (cleanText.startsWith('http://') || cleanText.startsWith('https://')) {
-          window.location.href = cleanText;
-        } else {
-          // Direct room ID (e.g. pv_abcdef12)
-          const cleanRoomId = cleanText.replace(/[^a-zA-Z0-9_-]/g, '');
-          setTimeout(() => {
-            onClose();
-            router.push(`/receive/${cleanRoomId}`);
-          }, 400);
+      const navigateToDestination = (destination: string) => {
+        stopCamera();
+        soundEngine.playCompletionChime();
+        if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+          try {
+            navigator.vibrate([35, 50, 35]);
+          } catch {}
         }
-      } catch {
-        const cleanRoomId = codeText.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        setScannedResult(cleanText);
+        if (onScanSuccess) {
+          onScanSuccess(cleanText);
+        }
         setTimeout(() => {
           onClose();
-          router.push(`/receive/${cleanRoomId}`);
+          router.push(destination);
         }, 400);
+      };
+
+      try {
+        if (
+          cleanText.startsWith('http://') ||
+          cleanText.startsWith('https://') ||
+          cleanText.startsWith('/receive/') ||
+          cleanText.startsWith('/clip')
+        ) {
+          const urlObj = new URL(cleanText, window.location.origin);
+          const isPeerVaultRoute =
+            urlObj.pathname.startsWith('/receive/') ||
+            urlObj.pathname.startsWith('/clip') ||
+            urlObj.origin === window.location.origin;
+
+          if (!isPeerVaultRoute) {
+            const msg = 'Invalid PeerVault link. Expected a /receive/ or /clip URL.';
+            setManualError(msg);
+            setErrorMessage(msg);
+            return;
+          }
+
+          navigateToDestination(urlObj.pathname + urlObj.search + urlObj.hash);
+          return;
+        }
+
+        if (cleanText.includes('#offer=') || cleanText.includes('/receive/')) {
+          const [rawPath, ...hashParts] = cleanText.split('#');
+          const roomSegment = rawPath.replace(/^\/?receive\//, '').replace(/[^a-zA-Z0-9_-]/g, '');
+          if (!roomSegment) {
+            const msg = 'Could not extract a valid PeerVault room ID from that link.';
+            setManualError(msg);
+            setErrorMessage(msg);
+            return;
+          }
+          const hashSuffix = hashParts.length > 0 ? `#${hashParts.join('#')}` : '';
+          navigateToDestination(`/receive/${roomSegment}${hashSuffix}`);
+          return;
+        }
+
+        const cleanRoomId = cleanText.replace(/^\/?receive\//, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanRoomId) {
+          setManualError('Please enter a valid PeerVault room code or URL.');
+          return;
+        }
+        navigateToDestination(`/receive/${cleanRoomId}`);
+      } catch {
+        const cleanRoomId = cleanText.replace(/^\/?receive\//, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanRoomId) {
+          setManualError('Invalid PeerVault room code or share link.');
+          return;
+        }
+        navigateToDestination(`/receive/${cleanRoomId}`);
       }
     },
     [onClose, onScanSuccess, router, stopCamera]
@@ -192,7 +219,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
     if (barcodeDetectorRef.current) {
       barcodeDetectorRef.current
         .detect(video)
-        .then((barcodes: any[]) => {
+        .then((barcodes) => {
           if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
             handleDecodedCode(barcodes[0].rawValue);
             return;
@@ -305,15 +332,16 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
     );
 
     let stream: MediaStream | null = null;
-    let lastErr: any = null;
+    let lastErr: Error | null = null;
 
     for (const constraints of constraintCandidates) {
       try {
         stream = await navigator.mediaDevices.getUserMedia(constraints);
         if (stream) break;
-      } catch (err: any) {
-        lastErr = err;
-        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+      } catch (err: unknown) {
+        const normalizedErr = err instanceof Error ? err : new Error(String(err));
+        lastErr = normalizedErr;
+        if (normalizedErr.name === 'NotAllowedError' || normalizedErr.name === 'PermissionDeniedError') {
           break;
         }
       }
@@ -355,7 +383,9 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
     const videoTrack = stream.getVideoTracks()[0];
     if (videoTrack && 'getCapabilities' in videoTrack) {
       try {
-        const capabilities = (videoTrack as any).getCapabilities();
+        const capabilities = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+          torch?: boolean;
+        };
         if (capabilities.torch) {
           setHasTorch(true);
         }
@@ -382,18 +412,29 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
       }
     };
 
+    let cancelled = false;
+
     if (isOpen) {
       window.addEventListener('keydown', handleKeyDown);
       if (activeTab === 'camera') {
-        startCamera();
+        queueMicrotask(() => {
+          if (!cancelled) {
+            void startCamera();
+          }
+        });
       }
     } else {
-      stopCamera();
-      setScannedResult(null);
-      setManualRoomInput('');
-      setManualError(null);
+      queueMicrotask(() => {
+        if (!cancelled) {
+          stopCamera();
+          setScannedResult(null);
+          setManualRoomInput('');
+          setManualError(null);
+        }
+      });
     }
     return () => {
+      cancelled = true;
       window.removeEventListener('keydown', handleKeyDown);
       stopCamera();
     };
@@ -406,8 +447,8 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
     if (track && 'applyConstraints' in track) {
       try {
         const nextState = !torchOn;
-        await (track as any).applyConstraints({
-          advanced: [{ torch: nextState }],
+        await track.applyConstraints({
+          advanced: [{ torch: nextState } as MediaTrackConstraintSet],
         });
         setTorchOn(nextState);
       } catch (e) {
@@ -487,7 +528,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
         {/* Header Bar */}
         <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[var(--border-color)] bg-[var(--bg-main)]/80 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[var(--accent)]/10 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)] shrink-0">
+            <div className="w-9 h-9 rounded-md bg-[var(--accent)]/10 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)] shrink-0">
               <QrCode className="w-5 h-5 font-bold" />
             </div>
             <div className="min-w-0">
@@ -506,7 +547,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
               <button
                 type="button"
                 onClick={toggleCameraFacing}
-                className="w-10 h-10 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer flex items-center justify-center active:scale-95"
+                className="w-10 h-10 rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer flex items-center justify-center active:scale-95"
                 title="Flip Camera (Front/Back)"
               >
                 <ArrowsClockwise className="w-4 h-4" />
@@ -518,7 +559,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
               <button
                 type="button"
                 onClick={toggleTorch}
-                className={`w-10 h-10 rounded-xl border transition-colors cursor-pointer flex items-center justify-center active:scale-95 ${
+                className={`w-10 h-10 rounded-md border transition-colors cursor-pointer flex items-center justify-center active:scale-95 ${
                   torchOn
                     ? 'bg-[var(--accent)] text-[var(--bg-main)] border-[var(--accent)]'
                     : 'bg-[var(--bg-surface)] border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -602,7 +643,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
               {/* Target Reticle Overlay */}
               {isScanning && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-12">
-                  <div className="relative w-full aspect-square max-w-[240px] border-2 border-white/20 rounded-2xl overflow-hidden shadow-2xl">
+                  <div className="relative w-full aspect-square max-w-[240px] border-2 border-white/20 rounded-lg overflow-hidden shadow-2xl">
                     {/* 4 Corner Markers */}
                     <div className="absolute top-0 left-0 w-6 h-6 border-t-4 border-l-4 border-[var(--accent)] rounded-tl-lg" />
                     <div className="absolute top-0 right-0 w-6 h-6 border-t-4 border-r-4 border-[var(--accent)] rounded-tr-lg" />
@@ -638,7 +679,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
               {/* Camera Permission Required Overlay */}
               {!isScanning && hasCameraPermission !== true && (
                 <div className="absolute inset-0 p-6 bg-[var(--bg-main)]/95 flex flex-col items-center justify-center text-center space-y-4 font-mono z-30">
-                  <div className="w-16 h-16 rounded-2xl bg-[var(--accent)]/10 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)] animate-pulse">
+                  <div className="w-16 h-16 rounded-lg bg-[var(--accent)]/10 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)] animate-pulse">
                     <Camera className="w-8 h-8" weight="bold" />
                   </div>
 
@@ -665,7 +706,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
                     <button
                       type="button"
                       onClick={() => setActiveTab('manual')}
-                      className="w-full py-2.5 px-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--accent)] font-mono font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                      className="w-full py-2.5 px-4 rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--accent)] font-mono font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
                     >
                       <Key className="w-3.5 h-3.5 text-[var(--accent)]" />
                       <span>Enter Room Code Manually</span>
@@ -677,7 +718,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
               {/* Scanned Success Overlay */}
               {scannedResult && (
                 <div className="absolute inset-0 bg-[var(--bg-main)]/95 flex flex-col items-center justify-center text-center p-6 space-y-3 font-mono animate-fade-in z-40">
-                  <div className="w-14 h-14 rounded-2xl bg-[var(--success)]/10 border border-[var(--success)]/30 flex items-center justify-center text-[var(--success)]">
+                  <div className="w-14 h-14 rounded-lg bg-[var(--success)]/10 border border-[var(--success)]/30 flex items-center justify-center text-[var(--success)]">
                     <ShieldCheck className="w-8 h-8" weight="bold" />
                   </div>
                   <h3 className="text-base font-bold text-[var(--text-primary)] font-display">PeerVault Code Detected!</h3>
@@ -708,8 +749,8 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
                       setManualRoomInput(e.target.value);
                       setManualError(null);
                     }}
-                    placeholder="pv_a1b2c3d4 or https://peervault.app/receive/..."
-                    className="w-full px-4 py-3.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] font-bold selection:bg-[var(--accent)] placeholder:text-[var(--text-secondary)]/50"
+                    placeholder="pv_a1b2c3d4 or /receive/...#offer=... link"
+                    className="w-full px-4 py-3.5 rounded-md bg-[var(--bg-main)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] font-bold selection:bg-[var(--accent)] placeholder:text-[var(--text-secondary)]/50"
                   />
                   {manualError && (
                     <p className="text-[11px] text-red-400 font-bold flex items-center gap-1">
@@ -744,7 +785,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex-1 py-3 px-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:bg-[var(--accent)]/5 font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95"
+            className="flex-1 py-3 px-4 rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:bg-[var(--accent)]/5 font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95"
           >
             <ImageIcon className="w-4.5 h-4.5 text-[var(--accent)]" weight="bold" />
             <span>Upload QR Image File</span>
@@ -756,7 +797,7 @@ export function QRScannerModal({ isOpen, onClose, onScanSuccess }: QRScannerModa
               stopCamera();
               onClose();
             }}
-            className="py-3 px-5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-red-400 hover:border-red-500/40 hover:bg-red-500/10 font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95"
+            className="py-3 px-5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] text-[var(--text-secondary)] hover:text-red-400 hover:border-red-500/40 hover:bg-red-500/10 font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95"
           >
             <X className="w-4 h-4" weight="bold" />
             <span>Close</span>

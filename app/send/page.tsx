@@ -20,6 +20,7 @@ import {
   EyeSlash,
   LockKey,
   StopCircle,
+  FileText,
 } from '@phosphor-icons/react';
 import { QRCodeViewer } from '@/components/QRCodeViewer';
 import { TelemetryDashboard } from '@/components/TelemetryDashboard';
@@ -64,6 +65,10 @@ export default function SendPage() {
   const [resolvedSize, setResolvedSize] = useState<number>(0);
   const [isInspectingFile, setIsInspectingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+
+  const [workbenchMode, setWorkbenchMode] = useState<'files' | 'note'>('files');
+  const [noteTitle, setNoteTitle] = useState('secret-note.txt');
+  const [noteBody, setNoteBody] = useState('');
 
   const [mediaMeta, setMediaMeta] = useState<{ width?: number; height?: number; durationSec?: number; unplayable?: boolean }>({});
 
@@ -131,6 +136,8 @@ export default function SendPage() {
     };
   }, [previewUrl]);
 
+  const noteBytes = useMemo(() => new TextEncoder().encode(noteBody).byteLength, [noteBody]);
+
   const handleSendAnotherFile = () => {
     resetTransfer();
     setSelectedFile(null);
@@ -141,6 +148,7 @@ export default function SendPage() {
     setDirectoryNodes(null);
     setMediaMeta({});
     setScrubbedFields(null);
+    setNoteBody('');
   };
 
   /**
@@ -227,8 +235,14 @@ export default function SendPage() {
 
   // PWA File Handling Launch Consumer
   useEffect(() => {
-    if (typeof window !== 'undefined' && 'launchQueue' in window) {
-      (window as any).launchQueue.setConsumer(async (launchParams: any) => {
+    interface LaunchQueueWindow {
+      launchQueue?: {
+        setConsumer: (cb: (params: { files?: Array<{ getFile: () => Promise<File> }> }) => Promise<void> | void) => void;
+      };
+    }
+    const win = typeof window !== 'undefined' ? (window as unknown as LaunchQueueWindow) : null;
+    if (win?.launchQueue) {
+      win.launchQueue.setConsumer(async (launchParams) => {
         if (launchParams.files && launchParams.files.length > 0) {
           const handle = launchParams.files[0];
           const file = await handle.getFile();
@@ -237,6 +251,22 @@ export default function SendPage() {
       });
     }
   }, [handleBatchFileSelect]);
+
+  // Clipboard Ctrl+V / Cmd+V file & screenshot paste support on workbench
+  useEffect(() => {
+    if (workbenchMode !== 'files' || isTransferring) return;
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      const items = e.clipboardData?.files;
+      if (items && items.length > 0) {
+        e.preventDefault();
+        void handleBatchFileSelect(items);
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [workbenchMode, isTransferring, handleBatchFileSelect]);
 
   const handleFolderSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -261,6 +291,24 @@ export default function SendPage() {
   };
 
   const handleStartTransfer = async () => {
+    if (workbenchMode === 'note') {
+      if (!noteBody.trim() && noteBytes === 0) return;
+      const safeName = noteTitle.trim() || 'secret-note.txt';
+      const noteMime = inferMimeFromFileName(safeName);
+      const effectiveMime = noteMime === 'application/octet-stream' ? 'text/plain' : noteMime;
+      const noteFile = new File([noteBody], safeName, {
+        type: effectiveMime,
+        lastModified: Date.now(),
+      });
+      setSelectedFile(noteFile);
+      setRawFiles([noteFile]);
+      setDirectoryNodes(null);
+      setResolvedSize(noteFile.size);
+      sfx.playSuccess();
+      void startSender(noteFile);
+      return;
+    }
+
     if (!selectedFile && rawFiles.length === 0) return;
     if (isInspectingFile || fileError) return;
 
@@ -424,8 +472,90 @@ export default function SendPage() {
       {!isTransferring ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           
-          {/* Left Column: Precision Drop Bay + Local Preview / Folder Slicer (7 cols) */}
-          <div className="lg:col-span-7 space-y-6">
+          {/* Left Column: Mode Switcher + Precision Drop Bay / Encrypted Note Editor (7 cols) */}
+          <div className="lg:col-span-7 space-y-5">
+            <div className="inline-flex rounded-md bg-[var(--bg-surface)] border border-[var(--border-color)] p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => setWorkbenchMode('files')}
+                className={`px-3.5 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  workbenchMode === 'files'
+                    ? 'bg-[var(--bg-inset)] text-[var(--text-primary)] border border-[var(--border-strong)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <UploadSimple className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
+                <span>Files &amp; Folders</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkbenchMode('note')}
+                className={`px-3.5 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  workbenchMode === 'note'
+                    ? 'bg-[var(--bg-inset)] text-[var(--text-primary)] border border-[var(--border-strong)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
+                <span>Encrypted Note / Code</span>
+              </button>
+            </div>
+
+            {workbenchMode === 'note' ? (
+              <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex-1 space-y-1">
+                    <label htmlFor="note-filename-input" className="block text-[11px] font-mono text-[var(--text-secondary)] uppercase tracking-wider">
+                      Note File Name
+                    </label>
+                    <input
+                      id="note-filename-input"
+                      type="text"
+                      value={noteTitle}
+                      onChange={(e) => setNoteTitle(e.target.value)}
+                      placeholder="secret-note.txt"
+                      className="w-full px-3 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  <div className="flex items-end gap-1.5 pt-4 sm:pt-5">
+                    {['secret.txt', 'config.json', 'notes.md'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setNoteTitle(preset)}
+                        className="px-2.5 py-1.5 rounded bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-[var(--accent)] font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="note-content-input" className="sr-only">Encrypted Note Content</label>
+                  <textarea
+                    id="note-content-input"
+                    rows={10}
+                    value={noteBody}
+                    onChange={(e) => setNoteBody(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && noteBytes > 0) {
+                        e.preventDefault();
+                        void handleStartTransfer();
+                      }
+                    }}
+                    placeholder="Paste secrets, keys, JSON configs, or code snippets to stream directly peer-to-peer..."
+                    className="w-full p-4 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] resize-y leading-relaxed"
+                  />
+                  <div className="flex items-center justify-between font-mono text-[11px] text-[var(--text-secondary)]">
+                    <span>Delivered directly with inline preview on recipient browser</span>
+                    <span className="text-[var(--accent)] tabular-nums">
+                      {formatBytes(noteBytes)} · {noteBody ? noteBody.split('\n').length : 0} lines
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -581,7 +711,7 @@ export default function SendPage() {
                       {isDragOver ? 'Drop payload to stage transfer' : 'Drop files, videos, or a folder here'}
                     </h2>
                     <p className="text-sm text-[var(--text-secondary)] max-w-[42ch]">
-                      Single media files, batch selections, or full directory trees stream encrypted directly to your recipient.
+                      Single media files, batch selections, or full directory trees stream encrypted directly to your recipient. Drop here or paste via Ctrl+V.
                     </p>
                   </div>
 
@@ -603,8 +733,9 @@ export default function SendPage() {
                 </div>
               )}
             </div>
+            )}
 
-            {directoryNodes && (
+            {workbenchMode === 'files' && directoryNodes && (
               <FolderTreeViewer
                 key={directoryNodes.map((n) => n.id).join(',')}
                 nodes={directoryNodes}
@@ -842,12 +973,22 @@ export default function SendPage() {
             {/* Primary CTA */}
             <button
               type="button"
-              disabled={!selectedFile || isZipping || isInspectingFile || Boolean(fileError) || resolvedSize === 0}
+              disabled={
+                workbenchMode === 'note'
+                  ? noteBytes === 0
+                  : !selectedFile || isZipping || isInspectingFile || Boolean(fileError) || resolvedSize === 0
+              }
               onClick={handleStartTransfer}
               className="w-full py-3.5 px-4 rounded-md bg-[var(--accent)] text-[#0B0B0D] text-sm font-semibold hover:opacity-90 active:scale-[0.99] transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <Lightning className="w-4 h-4" weight="fill" />
-              <span>{isZipping ? `Packaging (${zipProgress}%)...` : 'Generate Instant Sharing Link'}</span>
+              <span>
+                {isZipping
+                  ? `Packaging (${zipProgress}%)...`
+                  : workbenchMode === 'note'
+                  ? 'Encrypt & Generate Note Link'
+                  : 'Generate Instant Sharing Link'}
+              </span>
             </button>
           </div>
 

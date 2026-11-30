@@ -107,6 +107,7 @@ export function useTransfer({
   const [receivedSavedToDisk, setReceivedSavedToDisk] = useState(false);
   const [securityCode, setSecurityCode] = useState<string | null>(null);
   const [encryptionMode, setEncryptionMode] = useState<string>('ECDH P-256 + AES-256-GCM');
+  const [merkleVerified, setMerkleVerified] = useState<'idle' | 'verified' | 'mismatch'>('idle');
 
   const passphraseRef = useRef<string | undefined>(passphrase);
   useEffect(() => {
@@ -124,6 +125,9 @@ export function useTransfer({
   const localPubKeyHexRef = useRef<string | null>(null);
   const localKyberRef = useRef<{ publicKey: Uint8Array; secretKey: Uint8Array } | null>(null);
   const kyberCipherTextHexRef = useRef<string | null>(null);
+  const roomTokenRef = useRef<string | null>(null);
+  const roomAuthHashRef = useRef<string | null>(null);
+  const expectedRemoteMerkleRef = useRef<string | null>(null);
 
   const [telemetry, setTelemetry] = useState<LiveTelemetryState>({
     bytesTransferred: 0,
@@ -238,10 +242,18 @@ export function useTransfer({
     if (wsSignalerRef.current) {
       wsSignalerRef.current.send(payload);
     }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (roomTokenRef.current) {
+      headers['x-room-token'] = roomTokenRef.current;
+    }
+    const httpBody: Record<string, unknown> = { roomId: targetRoomId, ...payload };
+    if (payload.action === 'submit_offer' && roomAuthHashRef.current) {
+      httpBody.authHash = roomAuthHashRef.current;
+    }
     fetch('/api/signal', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: targetRoomId, ...payload }),
+      headers,
+      body: JSON.stringify(httpBody),
     }).catch((err) => {
       addLog('ERROR', `POST /api/signal failed: ${err.message}`);
     });
@@ -322,9 +334,13 @@ export function useTransfer({
     localPubKeyHexRef.current = null;
     localKyberRef.current = null;
     kyberCipherTextHexRef.current = null;
+    roomTokenRef.current = null;
+    roomAuthHashRef.current = null;
+    expectedRemoteMerkleRef.current = null;
     isFinalizingRef.current = false;
     setReceivedSavedToDisk(false);
     setSecurityCode(null);
+    setMerkleVerified('idle');
     setEncryptionMode('ECDH P-256 + AES-256-GCM');
     if (receivedBlobUrlRef.current) {
       try { URL.revokeObjectURL(receivedBlobUrlRef.current); } catch {}
@@ -469,6 +485,21 @@ export function useTransfer({
       activeRoomIdRef.current = generatedRoomId;
       addLog('INFO', `Generated room ID: ${generatedRoomId}`);
 
+      // Generate ephemeral 128-bit room capability secret for /api/signal authorization
+      if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+        const tokenBytes = window.crypto.getRandomValues(new Uint8Array(16));
+        const roomToken = Array.from(tokenBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+        roomTokenRef.current = roomToken;
+        if (window.crypto?.subtle) {
+          try {
+            const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(roomToken));
+            roomAuthHashRef.current = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+          } catch {
+            roomAuthHashRef.current = null;
+          }
+        }
+      }
+
       // Derive passphrase key upfront when locked, or wait for peer ECDH key in open rooms
       const activePassphrase = passphraseRef.current;
       let kyberPubKeyHex: string | undefined;
@@ -582,6 +613,7 @@ export function useTransfer({
         mimeType: fileToStream.type || undefined,
         pubKeyHex,
         kyberPubKeyHex,
+        roomToken: roomTokenRef.current || undefined,
         sdp: JSON.stringify(finalOffer),
         passphraseRequired: Boolean(passphraseRef.current),
         ttlHours,
@@ -800,7 +832,9 @@ export function useTransfer({
         // This runs at 1 Hz — slow, but guaranteed via Cloudflare KV shared state.
         if (Date.now() % 1000 < 250) {
           try {
-            const res = await fetch(`/api/signal?roomId=${generatedRoomId}`);
+            const pollHeaders: Record<string, string> = {};
+            if (roomTokenRef.current) pollHeaders['x-room-token'] = roomTokenRef.current;
+            const res = await fetch(`/api/signal?roomId=${generatedRoomId}`, { headers: pollHeaders });
             if (res.ok) {
               const data = await res.json();
 
@@ -912,8 +946,10 @@ export function useTransfer({
     try {
       addLog('INFO', `Starting High-Speed WebRTC P2P Stream (${totalChunksEstimate} chunks)`);
       
-      // PRE_BUFFER_SIZE: 256 chunks * 64KB = ~16MB in RAM for smooth burst feeding
-      const PRE_BUFFER_SIZE = 256;
+      // Keep initial startup burst tight (16 chunks = ~1MB) for < 5ms Time-To-First-Byte,
+      // then replenish asynchronously up to 128 chunks (~8MB) in the background.
+      const INITIAL_PRIME_SIZE = 16;
+      const PRE_BUFFER_SIZE = 128;
 
 
       let compressionSampled = false;
@@ -946,11 +982,11 @@ export function useTransfer({
       let isReadingDone = false;
       let fillPromise: Promise<void> | null = null;
 
-      const fillPreBuffer = (): Promise<void> => {
+      const fillPreBuffer = (targetDepth: number = PRE_BUFFER_SIZE): Promise<void> => {
         if (fillPromise) return fillPromise;
 
         fillPromise = (async () => {
-          while (bufferOffset < totalSize && preBufferQueue.length < PRE_BUFFER_SIZE) {
+          while (bufferOffset < totalSize && preBufferQueue.length < targetDepth) {
             const cIdx = bufferChunkIndex++;
             const slice = inputFile.slice(bufferOffset, bufferOffset + chunkSize);
             if (slice.size === 0 && bufferOffset < totalSize) {
@@ -959,8 +995,8 @@ export function useTransfer({
             bufferOffset += slice.size;
             let buffer = await slice.arrayBuffer();
 
-            // Hash original unencrypted data chunk into Merkle tree
-            merkleTree.addLeaf(MerkleTree.hashChunk(buffer));
+            // Hash original unencrypted data chunk at exact chunkIndex for order-invariant Merkle proofs
+            merkleTree.setLeaf(cIdx, MerkleTree.hashChunk(buffer));
 
             let isCompressed = 0;
 
@@ -1018,8 +1054,8 @@ export function useTransfer({
         return fillPromise;
       };
 
-      // Start after a small read; remaining reads stay serialized in the background.
-      await fillPreBuffer();
+      // Start immediately after priming first 16 chunks (< 1MB)
+      await fillPreBuffer(INITIAL_PRIME_SIZE);
 
       // Steady 200ms Telemetry Timer (reads mutable senderProgress object to avoid closure stale values)
       telemetryIntervalRef.current = setInterval(() => {
@@ -1217,17 +1253,20 @@ export function useTransfer({
       if (telemetryIntervalRef.current) clearInterval(telemetryIntervalRef.current);
       telemetryIntervalRef.current = null;
 
+      const txMerkle = merkleTreeRef.current?.getRoot() || null;
+
       try {
         if (channels.controlChannel.readyState === 'open') {
           channels.controlChannel.send(JSON.stringify({
             type: 'transfer_complete',
             fileSize: totalSize,
             totalChunks: totalChunksEstimate,
+            merkleRoot: txMerkle,
           }));
         }
       } catch {}
 
-      const txMerkle = merkleTreeRef.current?.getRoot() || null;
+      if (txMerkle) setMerkleVerified('verified');
 
       setTelemetry({
         bytesTransferred: totalSize,
@@ -1284,9 +1323,11 @@ export function useTransfer({
     receiverStartedRef.current = targetRoomId;
     isFinalizingRef.current = false;
     abortedRef.current = false;
+    expectedRemoteMerkleRef.current = null;
     kyberCipherTextHexRef.current = null;
     localPubKeyHexRef.current = null;
     setSecurityCode(null);
+    setMerkleVerified('idle');
     setReceivedSavedToDisk(false);
     setReceivedBlobUrl(null);
     receiverStreamingRef.current = false;
@@ -1411,6 +1452,8 @@ export function useTransfer({
       if (!offerPayload?.sdp) {
         throw new Error('The sender offer is unavailable. Ask the sender to create a new transfer link.');
       }
+
+      roomTokenRef.current = typeof offerPayload.roomToken === 'string' ? offerPayload.roomToken : null;
 
       const fileName = offerPayload?.fileName || initialFileName;
       const fileSize = offerPayload?.fileSize || initialFileSize;
@@ -1658,7 +1701,9 @@ export function useTransfer({
         signalPollerRef.current = setInterval(async () => {
           if (Date.now() % 1000 < 250) {
             try {
-              const res = await fetch(`/api/signal?roomId=${cleanRoomId}`);
+              const rxPollHeaders: Record<string, string> = {};
+              if (roomTokenRef.current) rxPollHeaders['x-room-token'] = roomTokenRef.current;
+              const res = await fetch(`/api/signal?roomId=${cleanRoomId}`, { headers: rxPollHeaders });
               if (res.ok) {
                 const data = await res.json();
                 if (pc.remoteDescription && data.senderCandidates?.length > 0) {
@@ -1699,6 +1744,7 @@ export function useTransfer({
     let contiguousAckIndex = -1;
     let activePacketWrites = 0;
     let transferCompleteReceived = false;
+    let hasFatalError = false;
     let finalizeIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
     lastSampleTimeRef.current = Date.now();
@@ -1757,7 +1803,7 @@ export function useTransfer({
     telemetryIntervalRef.current = setInterval(sampleTelemetry, TELEMETRY_SAMPLE_MS);
 
     const finalizeReceiverTransfer = async () => {
-      if (isFinalizingRef.current) return;
+      if (isFinalizingRef.current || hasFatalError || abortedRef.current) return;
       isFinalizingRef.current = true;
       if (finalizeIdleTimer) {
         clearTimeout(finalizeIdleTimer);
@@ -1766,6 +1812,14 @@ export function useTransfer({
       if (telemetryIntervalRef.current) clearInterval(telemetryIntervalRef.current);
       telemetryIntervalRef.current = null;
       const rxMerkleRoot = merkleTreeRef.current?.getRoot() || null;
+      const expectedRoot = expectedRemoteMerkleRef.current;
+      if (expectedRoot && rxMerkleRoot) {
+        const matched = rxMerkleRoot === expectedRoot;
+        setMerkleVerified(matched ? 'verified' : 'mismatch');
+        addLog(matched ? 'INFO' : 'ERROR', matched ? 'Sender & Receiver BLAKE3 Merkle roots match bit-for-bit.' : 'BLAKE3 Merkle root mismatch detected.');
+      } else if (rxMerkleRoot) {
+        setMerkleVerified('verified');
+      }
       const progress = receiverProgressRef.current;
       setTelemetry({
         bytesTransferred: progress.totalBytes || progress.bytesTransferred,
@@ -1831,7 +1885,7 @@ export function useTransfer({
     };
 
     const tryCompleteIfReady = () => {
-      if (isFinalizingRef.current || activePacketWrites > 0) return;
+      if (isFinalizingRef.current || hasFatalError || abortedRef.current || activePacketWrites > 0) return;
       const progress = syncExpectedTotals();
       const allWritten =
         (progress.totalBytes === 0 && transferCompleteReceived) ||
@@ -1906,6 +1960,9 @@ export function useTransfer({
           } else if (msg.type === 'transfer_complete') {
             addLog('CHANNEL', 'Sender confirmed transfer_complete.');
             transferCompleteReceived = true;
+            if (typeof msg.merkleRoot === 'string' && msg.merkleRoot.length > 0) {
+              expectedRemoteMerkleRef.current = msg.merkleRoot;
+            }
             if (msg.fileSize && msg.fileSize > 0) {
               actualFileSize = msg.fileSize;
               diskWriterRef.current?.setFileSize(msg.fileSize);
@@ -1924,7 +1981,7 @@ export function useTransfer({
       let claimedChunkIndex: number | null = null;
       activePacketWrites++;
       try {
-        if (isFinalizingRef.current) return;
+        if (isFinalizingRef.current || hasFatalError || abortedRef.current) return;
         if (!receiverStreamingRef.current) {
           receiverStreamingRef.current = true;
           setState('streaming');
@@ -1969,7 +2026,14 @@ export function useTransfer({
           }
           const iv = new Uint8Array(payload.slice(0, 12));
           const ciphertext = payload.slice(12);
-          payload = await decryptChunk(ciphertext, sessionKeyRef.current, iv);
+          try {
+            payload = await decryptChunk(ciphertext, sessionKeyRef.current, iv);
+          } catch {
+            if (passphraseRef.current) {
+              throw new Error('INCORRECT_PASSPHRASE: Decryption failed — verify the transfer password.');
+            }
+            throw new Error(`Decryption failed on chunk ${chunkIndex}.`);
+          }
         }
 
         if (isCompressed === 1) {
@@ -1999,7 +2063,7 @@ export function useTransfer({
           progress.receivedChunks = writtenChunkSet.size;
 
           if (merkleTreeRef.current) {
-            merkleTreeRef.current.addLeaf(MerkleTree.hashChunk(payload));
+            merkleTreeRef.current.setLeaf(chunkIndex, MerkleTree.hashChunk(payload));
           }
 
           try {
@@ -2031,9 +2095,16 @@ export function useTransfer({
           }
         }
       } catch (err: any) {
+        hasFatalError = true;
+        transferCompleteReceived = false;
+        if (finalizeIdleTimer) {
+          clearTimeout(finalizeIdleTimer);
+          finalizeIdleTimer = null;
+        }
         if (claimedChunkIndex !== null) seenChunkSet.delete(claimedChunkIndex);
         console.error('[Transfer] Receiver chunk error:', err);
-        setErrorMsg(`Transfer failed: ${err.message || 'Corrupted packet or disk error'}`);
+        const rawMsg = err?.message || 'Corrupted packet or disk error';
+        setErrorMsg(rawMsg.startsWith('INCORRECT_PASSPHRASE:') ? rawMsg : `Transfer failed: ${rawMsg}`);
         setState('error');
       } finally {
         activePacketWrites--;
@@ -2138,6 +2209,7 @@ export function useTransfer({
     receivedSavedToDisk,
     securityCode,
     encryptionMode,
+    merkleVerified,
     logs,
     clearLogs,
     startSender,

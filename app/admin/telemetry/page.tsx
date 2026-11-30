@@ -50,7 +50,9 @@ export default function AdminTelemetryPage() {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/log?key=${encodeURIComponent(key)}`);
+      const res = await fetch('/api/log', {
+        headers: { 'x-admin-key': key },
+      });
       if (!res.ok) {
         throw new Error('Unauthorized Access Key');
       }
@@ -59,8 +61,8 @@ export default function AdminTelemetryPage() {
       setActiveRooms(data.activeRooms || []);
       setTotalVolume(data.totalBytesStreamed || 0);
       setIsAuthenticated(true);
-    } catch (err: any) {
-      setError(err.message || 'Authentication Failed');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Authentication Failed');
       setIsAuthenticated(false);
     } finally {
       setLoading(false);
@@ -108,6 +110,9 @@ export default function AdminTelemetryPage() {
     a.href = url;
     a.download = `peervault_audit_logs_${Date.now()}.csv`;
     a.click();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch {}
+    }, 1000);
   };
 
   return (
@@ -115,8 +120,8 @@ export default function AdminTelemetryPage() {
       
       {/* Header */}
       <div className="space-y-2 border-b border-[var(--border-color)] pb-6">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-color)] text-xs font-mono text-[var(--accent)]">
-          <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent)]" />
+        <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--accent)] font-semibold flex items-center gap-2">
+          <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent)]" weight="bold" />
           <span>System Master Telemetry</span>
         </div>
         <h1 className="text-4xl font-bold tracking-tight text-[var(--text-primary)] font-display">
@@ -129,9 +134,9 @@ export default function AdminTelemetryPage() {
 
       {!isAuthenticated ? (
         /* Password Lock Card */
-        <div className="max-w-md mx-auto bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-8 space-y-6 shadow-2xl">
+        <div className="max-w-md mx-auto bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-8 space-y-6">
           <div className="text-center space-y-2">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--bg-main)] border border-[var(--border-color)] flex items-center justify-center text-[var(--accent)] mx-auto">
+            <div className="w-12 h-12 rounded-lg bg-[var(--bg-inset)] border border-[var(--border-strong)] flex items-center justify-center text-[var(--accent)] mx-auto">
               <LockKey className="w-6 h-6" weight="bold" />
             </div>
             <h3 className="text-xl font-bold text-[var(--text-primary)] font-display">Admin Access Lock</h3>
@@ -171,7 +176,7 @@ export default function AdminTelemetryPage() {
           
           {/* Top Metric Cards */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 rounded-xl space-y-1">
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 rounded-lg space-y-1">
               <span className="text-[11px] text-[var(--text-secondary)] uppercase font-bold">Active Handshakes</span>
               <div className="text-3xl font-bold text-[var(--accent)] tabular-nums">{activeRooms.length}</div>
               <span className="text-[10px] text-[var(--success)] flex items-center gap-1">
@@ -180,23 +185,23 @@ export default function AdminTelemetryPage() {
               </span>
             </div>
 
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 rounded-xl space-y-1">
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 rounded-lg space-y-1">
               <span className="text-[11px] text-[var(--text-secondary)] uppercase font-bold">Total Audit Events</span>
               <div className="text-3xl font-bold text-[var(--text-primary)] tabular-nums">{logs.length}</div>
               <span className="text-[10px] text-[var(--text-secondary)]">Client IP Audit Queue</span>
             </div>
 
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 rounded-xl space-y-1">
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 rounded-lg space-y-1">
               <span className="text-[11px] text-[var(--text-secondary)] uppercase font-bold">Total Volume Streamed</span>
               <div className="text-3xl font-bold text-[var(--success)] tabular-nums">{formatBytes(totalVolume)}</div>
               <span className="text-[10px] text-[var(--text-secondary)]">Zero Cloud Storage Cost</span>
             </div>
 
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 rounded-xl space-y-1 flex flex-col justify-between">
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] p-5 rounded-lg space-y-1 flex flex-col justify-between">
               <span className="text-[11px] text-[var(--text-secondary)] uppercase font-bold">Export Audit Data</span>
               <button
                 onClick={exportCSV}
-                className="w-full py-2 px-3 rounded bg-[var(--bg-main)] border border-[var(--accent)] text-[var(--accent)] text-xs font-bold hover:bg-[var(--accent)] hover:text-[var(--bg-main)] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2 px-3 rounded bg-[var(--bg-inset)] border border-[var(--accent)] text-[var(--accent)] text-xs font-bold hover:bg-[var(--accent)] hover:text-[#0B0B0D] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <DownloadSimple className="w-4 h-4" />
                 Export CSV Spreadsheet
@@ -205,7 +210,7 @@ export default function AdminTelemetryPage() {
           </div>
 
           {/* Search & Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-4 bg-[var(--bg-surface)] border border-[var(--border-color)] p-4 rounded-xl">
+          <div className="flex flex-wrap items-center justify-between gap-4 bg-[var(--bg-surface)] border border-[var(--border-color)] p-4 rounded-lg">
             {/* Search Input */}
             <div className="relative flex-1 min-w-[260px]">
               <MagnifyingGlass className="w-4 h-4 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -265,7 +270,7 @@ export default function AdminTelemetryPage() {
           </div>
 
           {/* Active Transfers & Audit Table */}
-          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl p-6 space-y-4">
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-3">
               <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
                 <Globe className="w-4 h-4 text-[var(--accent)]" />

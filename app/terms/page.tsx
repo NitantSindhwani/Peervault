@@ -29,7 +29,7 @@ export default function TermsOfServicePage() {
       </div>
 
       {/* Legal Protection Alert Box */}
-      <div className="bg-[var(--bg-surface)] border border-[var(--accent)]/40 rounded-2xl p-6 space-y-3 shadow-xl">
+      <div className="bg-[var(--bg-surface)] border border-[var(--accent)]/40 rounded-lg p-6 space-y-3">
         <div className="flex items-center gap-2 text-[var(--accent)] font-bold text-sm font-display">
           <Warning className="w-5 h-5" weight="fill" />
           <span>Important Notice: Software Provided &quot;AS IS&quot; Without Warranty</span>

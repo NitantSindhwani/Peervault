@@ -24,7 +24,7 @@ export default function TermsOfServicePage() {
           Terms of Service &amp; Usage Policy
         </h1>
         <p className="font-mono text-xs text-[var(--text-secondary)]">
-          Effective Date: July 24, 2026 · Open Source P2P Software License
+          Effective Date: November 30, 2026 · Community Core &amp; Commercial Licensing
         </p>
       </div>
 
@@ -106,10 +106,10 @@ export default function TermsOfServicePage() {
 
         <section className="space-y-3">
           <h2 className="text-lg font-bold text-[var(--text-primary)] font-display border-b border-[var(--border-color)] pb-2">
-            6. Governing Law & Open Source License
+            6. Governing Law &amp; Plan Licensing
           </h2>
           <p className="text-[var(--text-secondary)]">
-            PeerVault source code is licensed under the <strong>MIT License</strong>. These terms shall be governed by and construed in accordance with applicable global open-source software regulations.
+            PeerVault offers free core browser-to-browser transfer capabilities alongside optional Pro, managed TURN relay, webhook, and commercial Team/Enterprise tiers that may transition to subscription or usage-based billing in future releases. Features unlocked during Early Access Preview remain subject to future edition packaging and commercial licensing terms.
           </p>
         </section>
 

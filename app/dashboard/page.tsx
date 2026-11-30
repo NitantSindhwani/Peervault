@@ -17,6 +17,7 @@ import {
 } from '@phosphor-icons/react';
 import { sendTestWebhook } from '@/lib/notifications/webhook';
 import { getFileReceipts, type FileReceipt } from '@/lib/notifications/receipts';
+import { PLAN_CATALOG, isBillingEnforced, checkFeatureAccess } from '@/lib/billing/entitlements';
 
 export default function DashboardPage() {
   const [meshNodeEnabled, setMeshNodeEnabled] = useState(false);
@@ -92,6 +93,31 @@ export default function DashboardPage() {
         </p>
       </div>
 
+      {/* Modular Plan & Commercial License Status Banner */}
+      <div
+        id="plans"
+        className="bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-lg p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+      >
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-wider">
+            <span className="text-[var(--success)] font-semibold">
+              {isBillingEnforced() ? 'Licensed Workspace' : 'Early Access Preview · All Pro & Team Features Unlocked ($0)'}
+            </span>
+          </div>
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+            Running <strong className="text-[var(--text-primary)]">{PLAN_CATALOG.pro.name}</strong> &amp;{' '}
+            <strong className="text-[var(--text-primary)]">{PLAN_CATALOG.enterprise.name}</strong> tools free via{' '}
+            <code className="font-mono text-[11px] text-[var(--accent)]">lib/billing/entitlements.ts</code> until commercial billing is enabled.
+          </p>
+        </div>
+        <Link
+          href="/#pricing"
+          className="px-4 py-2 rounded-md bg-[var(--bg-inset)] border border-[var(--border-color)] hover:border-[var(--accent)] text-xs font-medium text-[var(--text-primary)] shrink-0 text-center transition-colors"
+        >
+          View Planned Editions
+        </Link>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         
         {/* Left: Helper Node Controls */}
@@ -154,11 +180,16 @@ export default function DashboardPage() {
         <div className="lg:col-span-6 space-y-6">
           
           <div className="bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-lg p-6 space-y-4">
-            <div className="flex items-center gap-2 border-b border-[var(--border-color)] pb-3">
-              <BellRinging className="w-5 h-5 text-[var(--accent)]" weight="bold" />
-              <h2 className="font-bold text-base text-[var(--text-primary)] font-display">
-                Completion Webhooks (Discord / Slack)
-              </h2>
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-color)] pb-3">
+              <div className="flex items-center gap-2">
+                <BellRinging className="w-5 h-5 text-[var(--accent)]" weight="bold" />
+                <h2 className="font-bold text-base text-[var(--text-primary)] font-display">
+                  Completion Webhooks (Discord / Slack)
+                </h2>
+              </div>
+              <span className="font-mono text-[10px] text-[var(--accent)] font-semibold uppercase">
+                {checkFeatureAccess('webhook_audit_logs').badgeText}
+              </span>
             </div>
 
             <div className="space-y-3">

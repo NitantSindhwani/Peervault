@@ -28,6 +28,7 @@ import { useTransfer } from '@/lib/hooks/useTransfer';
 import { buildDirectoryTree, filterSelectedFiles, getAllDroppedFiles, FileTreeNode } from '@/lib/utils/folder-walker';
 import { archiveFilesToZip } from '@/lib/zip/zip-archiver';
 import { stripFileMetadata } from '@/lib/crypto/metadata';
+import { checkFeatureAccess } from '@/lib/billing/entitlements';
 import { sfx } from '@/lib/audio/sfx';
 import { formatBytes, formatDuration } from '@/lib/utils/format';
 
@@ -711,6 +712,7 @@ export default function SendPage() {
                   <option value={6}>6 Hours</option>
                   <option value={24}>24 Hours</option>
                   <option value={72}>72 Hours</option>
+                  <option value={168}>7 Days (Pro Preview)</option>
                 </select>
               </div>
 
@@ -738,9 +740,12 @@ export default function SendPage() {
               {!passphrase && (
                 <div className="bg-[var(--bg-inset)] border border-[var(--border-color)] rounded-md p-3.5 space-y-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--text-primary)] font-medium flex items-center gap-2">
+                    <span className="text-[var(--text-primary)] font-medium flex flex-wrap items-center gap-2">
                       <LockKey className="w-4 h-4 text-[var(--accent)]" weight="bold" />
                       <span>Post-Quantum Key Lock (ML-KEM-1024)</span>
+                      <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--accent)]">
+                        {checkFeatureAccess('post_quantum_ml_kem').badgeText}
+                      </span>
                     </span>
                     <button
                       type="button"
@@ -772,9 +777,12 @@ export default function SendPage() {
                   selectedMime.includes('pdf')) && (
                   <div className="bg-[var(--bg-inset)] border border-[var(--border-color)] rounded-md p-3.5 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--text-primary)] font-medium flex items-center gap-2">
+                      <span className="text-[var(--text-primary)] font-medium flex flex-wrap items-center gap-2">
                         <ShieldCheck className="w-4 h-4 text-[var(--success)]" weight="bold" />
                         <span>Strip EXIF &amp; Document Metadata</span>
+                        <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--success)]">
+                          {checkFeatureAccess('metadata_scrubbing').badgeText}
+                        </span>
                       </span>
                       <button
                         type="button"

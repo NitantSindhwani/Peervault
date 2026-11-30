@@ -34,6 +34,9 @@ export function Footer() {
               <li>
                 <Link href="/#architecture" className="hover:text-[var(--text-primary)] transition-colors">How It Works</Link>
               </li>
+              <li>
+                <Link href="/#pricing" className="hover:text-[var(--text-primary)] transition-colors">Editions &amp; Roadmap</Link>
+              </li>
             </ul>
           </div>
 
@@ -53,7 +56,7 @@ export function Footer() {
         </div>
 
         <div className="pt-8 border-t border-[var(--border-color)] flex flex-col sm:flex-row items-center justify-between text-xs font-mono text-[var(--text-muted)] gap-4">
-          <span>© 2026 PeerVault. Open Source Direct P2P Protocol.</span>
+          <span>© 2026 PeerVault. Direct P2P Binary Transfer Platform.</span>
           <div className="flex items-center gap-5">
             <Link href="/privacy" className="hover:text-[var(--text-primary)] transition-colors">
               Privacy Policy
